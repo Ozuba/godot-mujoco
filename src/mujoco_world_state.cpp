@@ -1643,6 +1643,7 @@ void MujocoWorldState::_advance(int p_substeps) {
 	write_back();
 	_update_contacts();
 	last_sync_usec = (double)(Time::get_singleton()->get_ticks_usec() - t_sync);
+	update_debug_draw();
 	if (world_node) {
 		world_node->emit_signal("stepped", d->time);
 	}
@@ -1890,6 +1891,7 @@ void MujocoWorldState::editor_process() {
 		_apply_moves(true);
 		write_back();
 	}
+	update_debug_draw(); // gizmo-like drawing in the editor (SPEC §9.1)
 }
 
 void MujocoWorldState::write_back() {

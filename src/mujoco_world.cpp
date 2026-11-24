@@ -3,6 +3,8 @@
 #include "mujoco_model_3d.h"
 
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/immediate_mesh.hpp>
+#include <godot_cpp/classes/standard_material3d.hpp>
 #include <godot_cpp/classes/viewport.hpp>
 #include <godot_cpp/classes/world3d.hpp>
 #include <godot_cpp/core/class_db.hpp>
@@ -51,6 +53,10 @@ void MujocoWorld::_notification(int p_what) {
 			state->mark_dirty("MujocoWorld added");
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			if (debug_mesh) {
+				debug_mesh->queue_free();
+				debug_mesh = nullptr;
+			}
 			if (MujocoWorldState *state = _state()) {
 				if (state->world_node == this) {
 					state->world_node = nullptr;
@@ -126,6 +132,34 @@ SETTER(background_recompile, bool, background_recompile, false)
 Array MujocoWorld::get_contact_pairs() const {
 	MujocoWorldState *s = _state();
 	return s ? s->get_contact_pairs() : Array();
+}
+
+void MujocoWorld::set_debug_draw(int p_flags) {
+	debug_draw = p_flags;
+	if (MujocoWorldState *s = _state()) {
+		s->update_debug_draw();
+	}
+}
+
+// An internal, unsaved MeshInstance3D drawing in the world's coordinates.
+MeshInstance3D *MujocoWorld::_debug_mesh_instance(bool p_create) {
+	if (!debug_mesh && p_create && is_inside_tree()) {
+		debug_mesh = memnew(MeshInstance3D);
+		debug_mesh->set_name("_MujocoDebugDraw");
+		Ref<ImmediateMesh> mesh;
+		mesh.instantiate();
+		debug_mesh->set_mesh(mesh);
+		Ref<StandardMaterial3D> mat;
+		mat.instantiate();
+		mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+		mat->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+		mat->set_flag(BaseMaterial3D::FLAG_DISABLE_DEPTH_TEST, true);
+		mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+		debug_mesh->set_material_override(mat);
+		debug_mesh->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+		add_child(debug_mesh, false, INTERNAL_MODE_BACK);
+	}
+	return debug_mesh;
 }
 
 void MujocoWorld::set_options_source(const NodePath &p_path) {
@@ -228,6 +262,9 @@ void MujocoWorld::_bind_methods() {
 	BIND_PROP(mirror_pool, DICTIONARY, PROPERTY_HINT_NONE, "")
 	BIND_PROP(background_recompile, BOOL, PROPERTY_HINT_NONE, "")
 	ClassDB::bind_method(D_METHOD("get_contact_pairs"), &MujocoWorld::get_contact_pairs);
+	ClassDB::bind_method(D_METHOD("set_debug_draw", "flags"), &MujocoWorld::set_debug_draw);
+	ClassDB::bind_method(D_METHOD("get_debug_draw"), &MujocoWorld::get_debug_draw);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "debug_draw", PROPERTY_HINT_FLAGS, "Geoms,Collision Geoms,Contacts,Contact Forces,Centers of Mass,Joint Axes,Interaction Volumes,Adopted Bodies,Body Frames,Sites"), "set_debug_draw", "get_debug_draw");
 	ClassDB::bind_method(D_METHOD("set_options_source", "path"), &MujocoWorld::set_options_source);
 	ClassDB::bind_method(D_METHOD("get_options_source"), &MujocoWorld::get_options_source);
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "options_source", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "MujocoModel3D"), "set_options_source", "get_options_source");
@@ -254,6 +291,16 @@ void MujocoWorld::_bind_methods() {
 	BIND_ENUM_CONSTANT(SOLVER_NEWTON);
 	BIND_ENUM_CONSTANT(CONE_PYRAMIDAL);
 	BIND_ENUM_CONSTANT(CONE_ELLIPTIC);
+	BIND_BITFIELD_FLAG(DEBUG_GEOMS);
+	BIND_BITFIELD_FLAG(DEBUG_COLLISION_GEOMS);
+	BIND_BITFIELD_FLAG(DEBUG_CONTACTS);
+	BIND_BITFIELD_FLAG(DEBUG_CONTACT_FORCES);
+	BIND_BITFIELD_FLAG(DEBUG_CENTERS_OF_MASS);
+	BIND_BITFIELD_FLAG(DEBUG_JOINT_AXES);
+	BIND_BITFIELD_FLAG(DEBUG_INTERACTION_VOLUMES);
+	BIND_BITFIELD_FLAG(DEBUG_ADOPTED_BODIES);
+	BIND_BITFIELD_FLAG(DEBUG_BODY_FRAMES);
+	BIND_BITFIELD_FLAG(DEBUG_SITES);
 	BIND_ENUM_CONSTANT(STEP_MODE_PHYSICS_TICK);
 	BIND_ENUM_CONSTANT(STEP_MODE_MANUAL);
 }

@@ -83,6 +83,7 @@ public:
 	int get_default_up_axis() const { return default_up_axis; }
 
 	String to_mjcf();
+	Error save_mjcf(const String &p_path);
 	String validate();
 	PackedStringArray get_body_names();
 	PackedStringArray get_joint_names();

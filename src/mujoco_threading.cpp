@@ -123,6 +123,7 @@ void MujocoWorldState::_threaded_tick(double p_delta) {
 	write_back();
 	_update_contacts();
 	last_sync_usec = (double)(Time::get_singleton()->get_ticks_usec() - t_sync);
+	update_debug_draw();
 	last_substeps = n;
 	substeps_total += n;
 	if (world_node) {

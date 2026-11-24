@@ -4,6 +4,7 @@
 #include "mujoco_world_state.h"
 
 #include <godot_cpp/classes/node.hpp>
+#include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/variant/node_path.hpp>
 
 namespace godot_mujoco {
@@ -29,6 +30,18 @@ public:
 		CONE_PYRAMIDAL = mjCONE_PYRAMIDAL,
 		CONE_ELLIPTIC = mjCONE_ELLIPTIC,
 	};
+	enum DebugDraw {
+		DEBUG_GEOMS = 1,
+		DEBUG_COLLISION_GEOMS = 2,
+		DEBUG_CONTACTS = 4,
+		DEBUG_CONTACT_FORCES = 8,
+		DEBUG_CENTERS_OF_MASS = 16,
+		DEBUG_JOINT_AXES = 32,
+		DEBUG_INTERACTION_VOLUMES = 64,
+		DEBUG_ADOPTED_BODIES = 128,
+		DEBUG_BODY_FRAMES = 256,
+		DEBUG_SITES = 512,
+	};
 	enum StepMode {
 		STEP_MODE_PHYSICS_TICK = 0,
 		STEP_MODE_MANUAL = 1,
@@ -39,6 +52,8 @@ private:
 	bool duplicate = false;
 	WorldSettings values; // initialized from Project Settings
 	NodePath options_source;
+	int debug_draw = 0;
+	MeshInstance3D *debug_mesh = nullptr;
 
 	MujocoWorldState *_state() const;
 	void _changed(bool p_recompile = false);
@@ -109,6 +124,9 @@ public:
 	void set_options_source(const NodePath &p_path);
 	NodePath get_options_source() const { return options_source; }
 
+	void set_debug_draw(int p_flags);
+	int get_debug_draw() const { return debug_draw; }
+	MeshInstance3D *_debug_mesh_instance(bool p_create);
 	void step(int p_substeps = -1);
 	double get_sim_time() const;
 	Dictionary get_stats() const;
@@ -125,3 +143,4 @@ VARIANT_ENUM_CAST(godot_mujoco::MujocoWorld::Integrator);
 VARIANT_ENUM_CAST(godot_mujoco::MujocoWorld::Solver);
 VARIANT_ENUM_CAST(godot_mujoco::MujocoWorld::Cone);
 VARIANT_ENUM_CAST(godot_mujoco::MujocoWorld::StepMode);
+VARIANT_BITFIELD_CAST(godot_mujoco::MujocoWorld::DebugDraw);

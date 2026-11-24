@@ -5,6 +5,7 @@
 
 #include <godot_cpp/classes/editor_import_plugin.hpp>
 #include <godot_cpp/classes/editor_plugin.hpp>
+#include <godot_cpp/classes/editor_inspector_plugin.hpp>
 
 namespace godot_mujoco {
 
@@ -73,6 +74,7 @@ class MujocoEditorPlugin : public EditorPlugin {
 
 	Ref<MujocoMJCFImportPlugin> mjcf_importer;
 	Ref<MujocoURDFImportPlugin> urdf_importer;
+	Ref<EditorInspectorPlugin> inspector;
 
 protected:
 	static void _bind_methods() {}

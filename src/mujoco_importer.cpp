@@ -2,6 +2,7 @@
 
 #include "mj_util.h"
 #include "mujoco_decomposition.h"
+#include "mujoco_inspector.h"
 
 #include <godot_cpp/classes/editor_selection.hpp>
 
@@ -596,10 +597,14 @@ void MujocoEditorPlugin::_notification(int p_what) {
 		add_import_plugin(mjcf_importer);
 		add_import_plugin(urdf_importer);
 		add_tool_menu_item("MuJoCo: Decompose Concave Collision Shapes", callable_mp(this, &MujocoEditorPlugin::_decompose_selection));
+		inspector = Ref<MujocoInspectorPlugin>(memnew(MujocoInspectorPlugin));
+		add_inspector_plugin(inspector);
 	} else if (p_what == NOTIFICATION_EXIT_TREE) {
 		remove_import_plugin(mjcf_importer);
 		remove_import_plugin(urdf_importer);
 		remove_tool_menu_item("MuJoCo: Decompose Concave Collision Shapes");
+		remove_inspector_plugin(inspector);
+		inspector.unref();
 		mjcf_importer.unref();
 		urdf_importer.unref();
 	}

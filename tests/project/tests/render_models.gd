@@ -23,6 +23,10 @@ func _ready() -> void:
 	var pos: Vector3 = Vector3(arg("cx", "0.2").to_float(), arg("cy", "1.3").to_float(), arg("cz", "2.6").to_float())
 	cam.look_at_from_position(pos, Vector3(0.2, 0.35, 0), Vector3.UP)
 	cam.fov = 60
+	if arg("debug", "0") == "1":
+		var w := MujocoWorld.new()
+		w.debug_draw = 1023 & ~1 # everything but visual geoms
+		add_child(w)
 	for key in ModelsCommon.MODELS:
 		var info: Dictionary = ModelsCommon.MODELS[key]
 		var inst := MujocoModel3D.new()
@@ -30,11 +34,13 @@ func _ready() -> void:
 		inst.model = load(info["path"])
 		inst.keyframe = info["keyframe"]
 		inst.position = info["pos"]
+		if key == "panda":
+			inst.interaction_radius = 0.05
 		add_child(inst)
 
 func _process(_d: float) -> void:
 	frames += 1
-	if frames != 30:
+	if frames != int(arg("frames", "30")):
 		return
 	var img := get_viewport().get_texture().get_image()
 	var png := arg("png", "user://render.png")

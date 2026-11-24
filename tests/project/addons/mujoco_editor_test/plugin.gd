@@ -98,6 +98,32 @@ func _run() -> void:
 	arm.position = Vector3.ZERO
 	await _wait(0.6)
 
+	# The inspector shows the model's body tree and its buttons (SPEC 9.1).
+	EditorInterface.inspect_object(arm)
+	await _wait(0.5)
+	var found := {"reimport": false, "save": false, "tree_items": 0}
+	var stack: Array[Node] = [EditorInterface.get_inspector()]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is Button and n.text == "Reimport model":
+			found["reimport"] = true
+		elif n is Button and n.text == "Save as MJCF...":
+			found["save"] = true
+		elif n is Tree and n.get_root():
+			var count := 0
+			var it: TreeItem = n.get_root().get_first_child()
+			while it:
+				count += 1
+				it = it.get_next_in_tree()
+			found["tree_items"] = maxi(found["tree_items"], count)
+		for c in n.get_children(true):
+			stack.append(c)
+	r["inspector"] = found
+	ok = ok and found["reimport"] and found["save"] and found["tree_items"] >= 10
+	var save_err: int = arm.model.save_mjcf("user://saved_model/panda.mjcf")
+	r["save_mjcf"] = save_err == OK and FileAccess.file_exists("user://saved_model/panda.mjcf")
+	ok = ok and r["save_mjcf"]
+
 	# Nothing generated is saved: packing the edited scene keeps only the authored nodes.
 	var ps := PackedScene.new()
 	ps.pack(root)

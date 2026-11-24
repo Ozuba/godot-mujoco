@@ -5,6 +5,9 @@
 
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 
+#include <godot_cpp/classes/dir_access.hpp>
+#include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -276,6 +279,27 @@ String MujocoModel::to_mjcf() {
 	return String::utf8(buf.data());
 }
 
+// "Save as MJCF" (SPEC §5.1, §9.1): the spec as a new source file, plus the files it uses next to it.
+Error MujocoModel::save_mjcf(const String &p_path) {
+	String text = to_mjcf();
+	ERR_FAIL_COND_V_MSG(text.is_empty(), ERR_CANT_CREATE, "MujocoModel.save_mjcf: the model doesn't compile.");
+	String abs = ProjectSettings::get_singleton()->globalize_path(p_path);
+	DirAccess::make_dir_recursive_absolute(abs.get_base_dir());
+	Ref<FileAccess> f = FileAccess::open(abs, FileAccess::WRITE);
+	ERR_FAIL_COND_V_MSG(f.is_null(), ERR_FILE_CANT_WRITE, "MujocoModel.save_mjcf: cannot write " + abs);
+	f->store_string(text);
+	f->close();
+	Array keys = files.keys();
+	for (int i = 0; i < keys.size(); i++) {
+		String path = abs.get_base_dir().path_join(String(keys[i]));
+		DirAccess::make_dir_recursive_absolute(path.get_base_dir());
+		Ref<FileAccess> ff = FileAccess::open(path, FileAccess::WRITE);
+		ERR_FAIL_COND_V_MSG(ff.is_null(), ERR_FILE_CANT_WRITE, "MujocoModel.save_mjcf: cannot write " + path);
+		ff->store_buffer(files[keys[i]]);
+	}
+	return OK;
+}
+
 String MujocoModel::validate() {
 	if (!ensure_parsed()) {
 		return parse_error;
@@ -498,6 +522,7 @@ void MujocoModel::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_default_up_axis"), &MujocoModel::get_default_up_axis);
 
 	ClassDB::bind_method(D_METHOD("to_mjcf"), &MujocoModel::to_mjcf);
+	ClassDB::bind_method(D_METHOD("save_mjcf", "path"), &MujocoModel::save_mjcf);
 	ClassDB::bind_method(D_METHOD("validate"), &MujocoModel::validate);
 	ClassDB::bind_method(D_METHOD("get_body_names"), &MujocoModel::get_body_names);
 	ClassDB::bind_method(D_METHOD("get_joint_names"), &MujocoModel::get_joint_names);
