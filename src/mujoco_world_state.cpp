@@ -777,6 +777,7 @@ void MujocoWorldState::_prepare_compile() {
 		b.node = node;
 		b.model = model;
 		b.ref = ref;
+		b.ref_hold = model->get_reference_model_shared();
 		b.prefix = prefix;
 		b.parent = parent_index;
 		b.attachment = attachment;
@@ -968,9 +969,20 @@ void MujocoWorldState::_build_instances(CompileJob &p_job) {
 		}
 		if (structural) {
 			mjSpec *tmp = b.model->copy_named_spec();
+			if (!tmp) {
+				b.plan_failed = true;
+				p_job.errors += vformat("Instance '%s': could not copy the model spec.\n", b.plan_name);
+				continue;
+			}
 			PackedStringArray ignored;
 			apply_overrides_to_spec(tmp, b.plan_overrides, ignored);
-			b.own_ref = mj_compile(tmp, b.model->get_vfs());
+			// Against the world's file set (built before the job, unchanged during it), not the
+			// model's: a reimport on the main thread may free the model's meanwhile.
+			prefix_asset_files(tmp, b.plan_vfs_prefix);
+			mjs_setString(tmp->compiler.meshdir, "");
+			mjs_setString(tmp->compiler.texturedir, "");
+			tmp->strippath = 0;
+			b.own_ref = mj_compile(tmp, &vfs);
 			String err = b.own_ref ? String() : String::utf8(mjs_getError(tmp));
 			mj_deleteSpec(tmp);
 			if (!b.own_ref) {

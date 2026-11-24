@@ -513,3 +513,11 @@ the world states outlive the `World3D` (they are freed when the extension unload
 whose space is gone crashes (SIGSEGV on exit in four tests, after their results were printed). These objects are now
 freed as soon as a world has no instances and no `MujocoWorld` node, while its space still exists; they're recreated
 by the next compile. The test runner now fails the suite if any Godot process dies from a signal.
+
+### D46. Reference models are shared with the bindings (§5.1, §6.5)
+Reimporting a model (or editing it in code) frees and rebuilds its reference `mjModel`, but world bindings held it as
+a raw pointer until their next compile, so pressing "Reimport model" crashed the editor in `mj_name2id` on the next
+frame. The model now holds its reference model in a `std::shared_ptr`, and each binding keeps a copy: the old model
+lives until the world rebinds to the new one. The worker's per-instance reference compile (structural overrides) now
+uses the world's file set, not the model's, which a reimport could free during a background compile. The editor test
+presses "Reimport model" and checks the world recompiles with working handles; on the old code it reproduces the crash.

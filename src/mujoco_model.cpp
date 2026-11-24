@@ -27,10 +27,7 @@ void MujocoModel::_free_runtime() {
 		mj_deleteSpec(attach_spec);
 		attach_spec = nullptr;
 	}
-	if (ref_model) {
-		mj_deleteModel(ref_model);
-		ref_model = nullptr;
-	}
+	ref_model.reset();
 	if (named_spec) {
 		mj_deleteSpec(named_spec);
 		named_spec = nullptr;
@@ -101,10 +98,7 @@ void MujocoModel::_spec_edited() {
 		mj_deleteSpec(attach_spec);
 		attach_spec = nullptr;
 	}
-	if (ref_model) {
-		mj_deleteModel(ref_model);
-		ref_model = nullptr;
-	}
+	ref_model.reset();
 	if (named_spec) {
 		mj_deleteSpec(named_spec);
 		named_spec = nullptr;
@@ -212,7 +206,7 @@ mjSpec *MujocoModel::get_named_spec() {
 
 const mjModel *MujocoModel::get_reference_model() {
 	if (ref_model) {
-		return ref_model;
+		return ref_model.get();
 	}
 	if (ref_attempted) {
 		return nullptr;
@@ -223,10 +217,19 @@ const mjModel *MujocoModel::get_reference_model() {
 		ref_error = parse_error.is_empty() ? String("Could not copy the model spec.") : parse_error;
 		return nullptr;
 	}
-	ref_model = mj_compile(s, get_vfs());
+	ref_model = std::shared_ptr<mjModel>(mj_compile(s, get_vfs()), [](mjModel *p_m) {
+		if (p_m) {
+			mj_deleteModel(p_m);
+		}
+	});
 	if (!ref_model) {
 		ref_error = String::utf8(mjs_getError(s));
 	}
+	return ref_model.get();
+}
+
+std::shared_ptr<mjModel> MujocoModel::get_reference_model_shared() {
+	get_reference_model();
 	return ref_model;
 }
 

@@ -119,6 +119,22 @@ func _run() -> void:
 		for c in n.get_children(true):
 			stack.append(c)
 	r["inspector"] = found
+	# Pressing "Reimport model" reloads the model in place while the world is bound to it.
+	var rec_before: int = world.get_stats()["recompiles"]
+	stack = [EditorInterface.get_inspector()]
+	var pressed := false
+	while not stack.is_empty() and not pressed:
+		var n: Node = stack.pop_back()
+		if n is Button and n.text == "Reimport model":
+			n.pressed.emit()
+			pressed = true
+		for c in n.get_children(true):
+			stack.append(c)
+	await _wait(3.0)
+	r["reimport_pressed"] = pressed
+	r["recompiled_after_reimport"] = int(world.get_stats()["recompiles"]) > rec_before
+	r["handles_after_reimport"] = absf(arm.joint("joint4").position + 1.57079) < 1e-9 and world.get_stats().get("instances", 0) == 1
+	ok = ok and pressed and r["recompiled_after_reimport"] and r["handles_after_reimport"]
 	ok = ok and found["reimport"] and found["save"] and found["tree_items"] >= 10
 	var save_err: int = arm.model.save_mjcf("user://saved_model/panda.mjcf")
 	r["save_mjcf"] = save_err == OK and FileAccess.file_exists("user://saved_model/panda.mjcf")

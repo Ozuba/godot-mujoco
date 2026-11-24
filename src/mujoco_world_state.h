@@ -14,6 +14,7 @@
 #include <atomic>
 #include <string>
 #include <thread>
+#include <memory>
 #include <vector>
 
 namespace godot {
@@ -69,6 +70,7 @@ struct InstanceBinding {
 	MujocoModel3D *node = nullptr;
 	Ref<MujocoModel> model;
 	const mjModel *ref = nullptr;
+	std::shared_ptr<mjModel> ref_hold; // keeps the model's shared reference model alive while bound
 	mjModel *own_ref = nullptr; // per-instance reference model, with structural overrides
 	String prefix;
 	// Root instances: instance transform * up-axis rotation, in the world frame.

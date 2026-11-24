@@ -10,6 +10,7 @@
 #include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/typed_array.hpp>
 
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -47,7 +48,9 @@ private:
 	mjSpec *named_spec = nullptr; // copy where every element has a name (see named_copy())
 	mjSpec *attach_spec = nullptr; // named_spec without keyframes: what worlds copy and attach
 	std::mutex spec_mutex; // compile workers copy specs while the main thread may edit the model
-	mjModel *ref_model = nullptr; // named_spec compiled on its own
+	// named_spec compiled on its own. Shared: world bindings keep the model they were built from alive
+	// until they rebind, so reimporting or editing the model never frees it under them.
+	std::shared_ptr<mjModel> ref_model;
 	bool ref_attempted = false;
 	String ref_error;
 
@@ -103,6 +106,7 @@ public:
 	// get_named_spec() compiled on its own. Defines the instance's own ordering of qpos, qvel,
 	// ctrl and sensordata, and its keyframes. Null on error (see get_reference_error()).
 	const mjModel *get_reference_model();
+	std::shared_ptr<mjModel> get_reference_model_shared();
 	// Cached copy of the named spec without keyframes (deleting them is slow, ~20 ms per model).
 	mjSpec *get_attach_spec();
 	// Thread-safe copies, for compile workers (null if the cached specs aren't built).
