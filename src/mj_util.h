@@ -89,6 +89,38 @@ struct Frame {
 
 	void apply_vector(const mjtNum in[3], mjtNum out[3]) const { mju_rotVecQuat(out, in, quat); }
 
+	Frame inverse() const {
+		Frame r;
+		mju_negQuat(r.quat, quat);
+		mjtNum p[3];
+		mju_rotVecQuat(p, pos, r.quat);
+		for (int i = 0; i < 3; i++) {
+			r.pos[i] = -p[i];
+		}
+		return r;
+	}
+
+	bool equals(const Frame &o, mjtNum eps = 1e-12) const {
+		for (int i = 0; i < 3; i++) {
+			if (mju_abs(pos[i] - o.pos[i]) > eps) {
+				return false;
+			}
+		}
+		for (int i = 0; i < 4; i++) {
+			if (mju_abs(quat[i] - o.quat[i]) > eps) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static Frame from_pos_quat(const mjtNum p[3], const mjtNum q[4]) {
+		Frame f;
+		mju_copy3(f.pos, p);
+		mju_copy4(f.quat, q);
+		return f;
+	}
+
 	Transform3D to_transform() const { return xform_from_quat(pos, quat); }
 };
 

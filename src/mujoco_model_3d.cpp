@@ -3,6 +3,7 @@
 #include "mj_util.h"
 #include "mujoco_attachment_3d.h"
 #include "mujoco_handles.h"
+#include "mujoco_overrides.h"
 #include "mujoco_world_state.h"
 
 #include <godot_cpp/classes/engine.hpp>
@@ -51,6 +52,7 @@ void MujocoModel3D::_on_model_changed() {
 	if (world_state) {
 		world_state->mark_dirty("model changed: " + String(get_name()));
 	}
+	notify_property_list_changed(); // override properties follow the model's elements
 }
 
 void MujocoModel3D::set_model(const Ref<MujocoModel> &p_model) {
@@ -62,6 +64,7 @@ void MujocoModel3D::set_model(const Ref<MujocoModel> &p_model) {
 		model->disconnect("changed", cb);
 	}
 	model = p_model;
+	handle_cache.clear();
 	if (model.is_valid()) {
 		model->connect("changed", cb);
 		// The import option default_up_axis sets the initial up_axis of new instances (SPEC §5.1).
@@ -119,19 +122,156 @@ bool MujocoModel3D::_check_runtime_write(const char *p_what) const {
 // Handles and bulk access
 
 template <typename T>
-static Ref<T> make_handle(MujocoModel3D *p_inst, const String &p_name, mjtObj p_type) {
+Ref<T> MujocoModel3D::_handle(const String &p_name, int p_type) {
+	String key = itos(p_type) + ":" + p_name;
+	if (Ref<RefCounted> *h = handle_cache.getptr(key)) {
+		return Ref<T>(Object::cast_to<T>(h->ptr()));
+	}
 	Ref<T> h;
 	h.instantiate();
-	h->_setup(p_inst, p_name, p_type);
+	h->_setup(this, p_name, (mjtObj)p_type);
+	handle_cache[key] = h;
 	return h;
 }
 
-Ref<MujocoBody> MujocoModel3D::body(const String &p_name) { return make_handle<MujocoBody>(this, p_name, mjOBJ_BODY); }
-Ref<MujocoJoint> MujocoModel3D::joint(const String &p_name) { return make_handle<MujocoJoint>(this, p_name, mjOBJ_JOINT); }
-Ref<MujocoActuator> MujocoModel3D::actuator(const String &p_name) { return make_handle<MujocoActuator>(this, p_name, mjOBJ_ACTUATOR); }
-Ref<MujocoSite> MujocoModel3D::site(const String &p_name) { return make_handle<MujocoSite>(this, p_name, mjOBJ_SITE); }
-Ref<MujocoSensor> MujocoModel3D::sensor(const String &p_name) { return make_handle<MujocoSensor>(this, p_name, mjOBJ_SENSOR); }
-Ref<MujocoGeom> MujocoModel3D::geom(const String &p_name) { return make_handle<MujocoGeom>(this, p_name, mjOBJ_GEOM); }
+Ref<MujocoBody> MujocoModel3D::body(const String &p_name) { return _handle<MujocoBody>(p_name, mjOBJ_BODY); }
+Ref<MujocoJoint> MujocoModel3D::joint(const String &p_name) { return _handle<MujocoJoint>(p_name, mjOBJ_JOINT); }
+Ref<MujocoActuator> MujocoModel3D::actuator(const String &p_name) { return _handle<MujocoActuator>(p_name, mjOBJ_ACTUATOR); }
+Ref<MujocoSite> MujocoModel3D::site(const String &p_name) { return _handle<MujocoSite>(p_name, mjOBJ_SITE); }
+Ref<MujocoSensor> MujocoModel3D::sensor(const String &p_name) { return _handle<MujocoSensor>(p_name, mjOBJ_SENSOR); }
+Ref<MujocoGeom> MujocoModel3D::geom(const String &p_name) { return _handle<MujocoGeom>(p_name, mjOBJ_GEOM); }
+
+// ---------------------------------------------------------------------------------------------
+// Overrides (SPEC §5.2, §6.5)
+
+void MujocoModel3D::set_overrides(const Dictionary &p_overrides) {
+	overrides = p_overrides.duplicate();
+	if (world_state) {
+		world_state->mark_dirty("overrides of " + String(get_name()));
+	}
+}
+
+bool MujocoModel3D::_override_default(const String &p_key, Variant &r_value) const {
+	OverrideKey k;
+	if (model.is_null() || !parse_override_key(p_key, k)) {
+		return false;
+	}
+	const RuntimeAttr *a = find_runtime_attr(k.type, k.attr);
+	const mjModel *ref = model->get_reference_model();
+	if (!a || !ref) {
+		return false;
+	}
+	int id = mj_name2id(ref, k.type, k.name.utf8().get_data());
+	if (id < 0) {
+		return false;
+	}
+	r_value = a->get(ref, id);
+	return true;
+}
+
+bool MujocoModel3D::_get(const StringName &p_name, Variant &r_ret) const {
+	String key = p_name;
+	if (key.count("/") < 2) {
+		return false;
+	}
+	if (overrides.has(key)) {
+		r_ret = overrides[key];
+		return true;
+	}
+	return _override_default(key, r_ret);
+}
+
+bool MujocoModel3D::_set(const StringName &p_name, const Variant &p_value) {
+	String key = p_name;
+	OverrideKey k;
+	if (key.count("/") < 2 || !parse_override_key(key, k)) {
+		return false;
+	}
+	overrides[key] = p_value;
+	if (world_state) {
+		world_state->override_changed(this, key);
+	}
+	return true;
+}
+
+void MujocoModel3D::_get_property_list(List<PropertyInfo> *p_list) const {
+	if (model.is_null()) {
+		return;
+	}
+	const mjModel *ref = model->get_reference_model();
+	if (!ref) {
+		return;
+	}
+	// Every runtime-capable attribute of every named element, shown in sections by kind and name.
+	for (const RuntimeAttr &a : runtime_attrs()) {
+		int64_t count = 0;
+		switch (a.type) {
+			case mjOBJ_BODY:
+				count = ref->nbody;
+				break;
+			case mjOBJ_JOINT:
+				count = ref->njnt;
+				break;
+			case mjOBJ_GEOM:
+				count = ref->ngeom;
+				break;
+			case mjOBJ_SITE:
+				count = ref->nsite;
+				break;
+			case mjOBJ_ACTUATOR:
+				count = ref->nu;
+				break;
+			case mjOBJ_TENDON:
+				count = ref->ntendon;
+				break;
+			default:
+				break;
+		}
+		for (int64_t i = (a.type == mjOBJ_BODY ? 1 : 0); i < count; i++) {
+			const char *n = mj_id2name(ref, a.type, (int)i);
+			if (!n || (n[0] == '_' && n[1] == '_')) {
+				continue; // unnamed elements have internal names
+			}
+			p_list->push_back(PropertyInfo(a.value_type, vformat("%s/%s/%s", a.kind, String::utf8(n), a.attr), PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR));
+		}
+	}
+}
+
+bool MujocoModel3D::_property_can_revert(const StringName &p_name) const {
+	return overrides.has(String(p_name));
+}
+
+bool MujocoModel3D::_property_get_revert(const StringName &p_name, Variant &r_property) const {
+	return _override_default(p_name, r_property);
+}
+
+MujocoModel3D *MujocoModel3D::find_parent_instance() const {
+	for (Node *p = get_parent(); p; p = p->get_parent()) {
+		if (MujocoModel3D *m = Object::cast_to<MujocoModel3D>(p)) {
+			return m;
+		}
+	}
+	return nullptr;
+}
+
+MujocoAttachment3D *MujocoModel3D::find_attachment_to(const MujocoModel3D *p_parent) const {
+	for (Node *p = get_parent(); p && p != p_parent; p = p->get_parent()) {
+		if (MujocoAttachment3D *a = Object::cast_to<MujocoAttachment3D>(p)) {
+			return a;
+		}
+	}
+	return nullptr;
+}
+
+PackedStringArray MujocoModel3D::_get_configuration_warnings() const {
+	PackedStringArray w;
+	if (MujocoModel3D *p = find_parent_instance()) {
+		if (!find_attachment_to(p)) {
+			w.push_back("A MujocoModel3D under another MujocoModel3D needs a MujocoAttachment3D in between (SPEC section 5.2).");
+		}
+	}
+	return w;
+}
 
 static PackedFloat64Array gather(const mjtNum *src, const std::vector<int> &map) {
 	PackedFloat64Array out;
@@ -225,6 +365,7 @@ void MujocoModel3D::teleport(const Transform3D &p_transform) {
 	if (!_check_runtime_write("teleport")) {
 		return;
 	}
+	ERR_FAIL_COND_MSG(b->parent >= 0, "MujocoModel3D.teleport: a nested instance moves with its parent; move its attachment instead.");
 	_writing_transform = true;
 	set_global_transform(p_transform);
 	_writing_transform = false;
@@ -393,6 +534,8 @@ void MujocoModel3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_keyframe"), &MujocoModel3D::get_keyframe);
 	ClassDB::bind_method(D_METHOD("set_initial_joint_positions", "positions"), &MujocoModel3D::set_initial_joint_positions);
 	ClassDB::bind_method(D_METHOD("get_initial_joint_positions"), &MujocoModel3D::get_initial_joint_positions);
+	ClassDB::bind_method(D_METHOD("set_overrides", "overrides"), &MujocoModel3D::set_overrides);
+	ClassDB::bind_method(D_METHOD("get_overrides"), &MujocoModel3D::get_overrides);
 	ClassDB::bind_method(D_METHOD("set_visuals", "visuals"), &MujocoModel3D::set_visuals);
 	ClassDB::bind_method(D_METHOD("get_visuals"), &MujocoModel3D::get_visuals);
 	ClassDB::bind_method(D_METHOD("set_visual_groups", "groups"), &MujocoModel3D::set_visual_groups);
@@ -419,6 +562,7 @@ void MujocoModel3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "up_axis", PROPERTY_HINT_ENUM, "Z,Y"), "set_up_axis", "get_up_axis");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "keyframe"), "set_keyframe", "get_keyframe");
 	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "initial_joint_positions"), "set_initial_joint_positions", "get_initial_joint_positions");
+	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "overrides"), "set_overrides", "get_overrides");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "visuals", PROPERTY_HINT_ENUM, "Nodes,Server,None"), "set_visuals", "get_visuals");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "visual_groups", PROPERTY_HINT_FLAGS, "Group 0,Group 1,Group 2,Group 3,Group 4,Group 5"), "set_visual_groups", "get_visual_groups");
 

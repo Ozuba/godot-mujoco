@@ -1,14 +1,20 @@
 #include "mujoco_world_state.h"
 
+#include "mujoco_attachment_3d.h"
+#include "mujoco_controller.h"
+#include "mujoco_handles.h"
 #include "mujoco_model_3d.h"
+#include "mujoco_overrides.h"
 #include "mujoco_world.h"
 
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/physics_server3d.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/time.hpp>
+#include <godot_cpp/classes/world3d.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -76,19 +82,58 @@ WorldSettings WorldSettings::from_project_settings() {
 	double g = ps->get_setting("physics/3d/default_gravity", 9.8);
 	Vector3 gv = ps->get_setting("physics/3d/default_gravity_vector", Vector3(0, -1, 0));
 	s.gravity = gv * g;
-	if (s.timestep <= 0.0) {
-		UtilityFunctions::push_warning("physics/mujoco/timestep must be positive; using 0.002.");
-		s.timestep = 0.002;
-	}
 	return s;
+}
+
+void WorldSettings::write_options(mjOption &o) const {
+	o.timestep = timestep > 0 ? timestep : 0.002;
+	o.integrator = integrator;
+	o.solver = solver;
+	o.iterations = iterations;
+	o.tolerance = tolerance;
+	o.cone = cone;
+	o.impratio = impratio;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Controller callback (SPEC §5.7)
+
+static thread_local MujocoWorldState *g_stepping = nullptr;
+
+static void control_callback(const mjModel *m, mjData *d) {
+	if (g_stepping && g_stepping->m == m && g_stepping->d == d) {
+		g_stepping->run_controllers();
+	}
 }
 
 // ---------------------------------------------------------------------------------------------
 // World
 
+const std::vector<int> *InstanceBinding::ids_for(mjtObj p_type) const {
+	switch (p_type) {
+		case mjOBJ_BODY:
+			return &body;
+		case mjOBJ_JOINT:
+			return &joint;
+		case mjOBJ_GEOM:
+			return &geom;
+		case mjOBJ_SITE:
+			return &site;
+		case mjOBJ_ACTUATOR:
+			return &actuator;
+		case mjOBJ_SENSOR:
+			return &sensor;
+		case mjOBJ_TENDON:
+			return &tendon;
+		default:
+			return nullptr;
+	}
+}
+
 MujocoWorldState::MujocoWorldState() {
 	mj_defaultVFS(&vfs);
 	vfs_ready = true;
+	mjcb_control = control_callback;
 }
 
 MujocoWorldState::~MujocoWorldState() {
@@ -115,6 +160,12 @@ void MujocoWorldState::_free_compiled() {
 		mj_deleteSpec(c);
 	}
 	child_copies.clear();
+	for (InstanceBinding &b : bindings) {
+		if (b.own_ref) {
+			mj_deleteModel(b.own_ref);
+			b.own_ref = nullptr;
+		}
+	}
 }
 
 void MujocoWorldState::add_instance(MujocoModel3D *p_node) {
@@ -131,7 +182,36 @@ void MujocoWorldState::remove_instance(MujocoModel3D *p_node) {
 			b.node = nullptr;
 		}
 	}
+	for (int i = monitored.size() - 1; i >= 0; i--) {
+		if (monitored[i]->get_instance() == p_node || monitored[i]->get_instance() == nullptr) {
+			monitored.remove_at(i);
+		}
+	}
 	mark_dirty("instance removed: " + String(p_node->get_name()));
+}
+
+void MujocoWorldState::add_controller(MujocoController *p_controller) {
+	if (controllers.find(p_controller) < 0) {
+		controllers.push_back(p_controller);
+	}
+	// Controllers run in tree order (SPEC §5.7).
+	std::vector<MujocoController *> v(controllers.ptr(), controllers.ptr() + controllers.size());
+	std::sort(v.begin(), v.end(), [](MujocoController *a, MujocoController *b) { return b->is_greater_than(a); });
+	controllers.clear();
+	for (MujocoController *c : v) {
+		controllers.push_back(c);
+	}
+}
+
+void MujocoWorldState::remove_controller(MujocoController *p_controller) {
+	controllers.erase(p_controller);
+}
+
+void MujocoWorldState::run_controllers() {
+	double dt = m->opt.timestep;
+	for (MujocoController *c : controllers) {
+		c->_run_substep(dt);
+	}
 }
 
 void MujocoWorldState::mark_dirty(const String &p_reason) {
@@ -146,10 +226,112 @@ void MujocoWorldState::instance_moved(MujocoModel3D *p_node) {
 	InstanceBinding *b = binding_for(p_node);
 	if (b) {
 		b->pending_move = true;
-		if (Engine::get_singleton()->is_editor_hint()) {
-			dirty_since_usec = Time::get_singleton()->get_ticks_usec(); // debounce while dragging
+	}
+}
+
+void MujocoWorldState::override_changed(MujocoModel3D *p_node, const String &p_key) {
+	if (Engine::get_singleton()->is_editor_hint() || dirty || !m) {
+		mark_dirty("override " + p_key);
+		return;
+	}
+	InstanceBinding *b = binding_for(p_node);
+	OverrideKey k;
+	const RuntimeAttr *a = parse_override_key(p_key, k) ? find_runtime_attr(k.type, k.attr) : nullptr;
+	if (!b || !a || !b->ids_for(k.type)) {
+		mark_dirty("override " + p_key); // structural: recompile (SPEC §6.5)
+		return;
+	}
+	int rid = mj_name2id(b->ref, k.type, k.name.utf8().get_data());
+	const std::vector<int> &ids = *b->ids_for(k.type);
+	if (rid < 0 || rid >= (int)ids.size() || ids[rid] < 0) {
+		UtilityFunctions::push_warning(vformat("MuJoCo: override '%s' of '%s': no such element.", p_key, p_node->get_name()));
+		return;
+	}
+	Variant value = p_node->get_overrides().get(p_key, Variant());
+	String err = a->set(m, ids[rid], value);
+	if (!err.is_empty()) {
+		UtilityFunctions::push_warning(vformat("MuJoCo: override '%s' of '%s': %s.", p_key, p_node->get_name(), err));
+		return;
+	}
+	if (a->needs_set_const) {
+		if (in_step) {
+			constants_pending = true;
+		} else {
+			refresh_model_constants(m, d);
 		}
 	}
+}
+
+void MujocoWorldState::settings_changed(bool p_needs_recompile) {
+	if (p_needs_recompile || !m) {
+		mark_dirty("world settings");
+		return;
+	}
+	_resolve_settings();
+	settings.write_options(m->opt);
+	_update_gravity();
+}
+
+void MujocoWorldState::_resolve_settings() {
+	settings = WorldSettings::from_project_settings();
+	if (!world_node) {
+		return;
+	}
+	const WorldSettings project = settings;
+	const WorldSettings builtin;
+	settings = world_node->get_values();
+	// options_source: the model's <option> seeds every setting not changed on the node or in
+	// Project Settings (SPEC §5.5).
+	MujocoModel3D *src = world_node->get_options_source_instance();
+	const mjModel *ref = (src && src->get_model().is_valid()) ? src->get_model()->get_reference_model() : nullptr;
+	if (ref) {
+		const mjOption &o = ref->opt;
+		auto seed = [](auto &field, auto project_v, auto builtin_v, auto model_v) {
+			if (field == project_v && project_v == builtin_v) {
+				field = model_v;
+			}
+		};
+		seed(settings.timestep, project.timestep, builtin.timestep, (double)o.timestep);
+		seed(settings.integrator, project.integrator, builtin.integrator, (int)o.integrator);
+		seed(settings.solver, project.solver, builtin.solver, (int)o.solver);
+		seed(settings.iterations, project.iterations, builtin.iterations, (int)o.iterations);
+		seed(settings.tolerance, project.tolerance, builtin.tolerance, (double)o.tolerance);
+		seed(settings.cone, project.cone, builtin.cone, (int)o.cone);
+		seed(settings.impratio, project.impratio, builtin.impratio, (double)o.impratio);
+	}
+}
+
+// Gravity follows the World3D's physics space (SPEC §5.5), so runtime changes made through
+// PhysicsServer3D reach MuJoCo, unless the MujocoWorld sets a custom gravity.
+void MujocoWorldState::_update_gravity() {
+	if (!m) {
+		return;
+	}
+	Vector3 g = settings.gravity;
+	if (!settings.custom_gravity) {
+		World3D *w = Object::cast_to<World3D>(ObjectDB::get_instance(ObjectID(world_id)));
+		PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+		if (w && ps) {
+			RID space = w->get_space();
+			double mag = ps->area_get_param(space, PhysicsServer3D::AREA_PARAM_GRAVITY);
+			Vector3 dir = ps->area_get_param(space, PhysicsServer3D::AREA_PARAM_GRAVITY_VECTOR);
+			g = dir * mag;
+		}
+	}
+	vec_to_mj(g, m->opt.gravity);
+}
+
+bool MujocoWorldState::_should_step() const {
+	if (settings.paused) {
+		return false;
+	}
+	SceneTree *tree = MujocoServer::get_singleton()->get_tree();
+	if (tree && tree->is_paused()) {
+		// Like Godot's physics server, MuJoCo stops while the tree is paused, unless the
+		// MujocoWorld node keeps processing (process_mode ALWAYS).
+		return world_node && world_node->can_process();
+	}
+	return true;
 }
 
 int MujocoWorldState::binding_index_for(const MujocoModel3D *p_node) const {
@@ -167,7 +349,7 @@ InstanceBinding *MujocoWorldState::binding_for(const MujocoModel3D *p_node) {
 }
 
 bool MujocoWorldState::ensure_compiled() {
-	if (dirty) {
+	if (dirty && !in_step) {
 		_compile();
 	}
 	return m != nullptr;
@@ -265,6 +447,40 @@ static String instance_path(MujocoModel3D *p_node) {
 	return p;
 }
 
+// Attachment frame of a nested instance, relative to the parent body (SPEC §6.2): site pose,
+// times offset_transform, times the instance's transform relative to the attachment, times the
+// up-axis difference.
+bool MujocoWorldState::_nested_frame(const InstanceBinding &b, Frame &r_frame) const {
+	if (b.parent < 0 || !b.attachment || !b.node) {
+		return false;
+	}
+	const InstanceBinding &p = bindings[b.parent];
+	if (!p.node) {
+		return false;
+	}
+	Transform3D t;
+	for (Node *n = b.node; n && n != b.attachment; n = n->get_parent()) {
+		if (Node3D *n3 = Object::cast_to<Node3D>(n)) {
+			t = n3->get_transform() * t;
+		}
+	}
+	Frame f;
+	if (!b.attachment->get_site().is_empty()) {
+		int s = mj_name2id(p.ref, mjOBJ_SITE, b.attachment->get_site().utf8().get_data());
+		if (s < 0) {
+			return false;
+		}
+		f = Frame::from_pos_quat(p.ref->site_pos + 3 * s, p.ref->site_quat + 4 * s);
+	}
+	if (b.attachment->get_offset()) {
+		f = f.mul(Frame::from_transform(b.attachment->get_offset_transform()));
+	}
+	f = f.mul(Frame::from_transform(t));
+	f = f.mul(up_axis_frame(p.node->get_up_axis()).inverse().mul(up_axis_frame(b.node->get_up_axis())));
+	r_frame = f;
+	return true;
+}
+
 void MujocoWorldState::_compile() {
 	uint64_t t0 = Time::get_singleton()->get_ticks_usec();
 	bool editor = Engine::get_singleton()->is_editor_hint();
@@ -276,7 +492,7 @@ void MujocoWorldState::_compile() {
 	struct Saved {
 		MujocoModel3D *node;
 		uint64_t revision;
-		const mjModel *ref;
+		int64_t nq, nv;
 		std::vector<mjtNum> qpos, qvel, ctrl;
 	};
 	std::vector<Saved> saved;
@@ -286,7 +502,7 @@ void MujocoWorldState::_compile() {
 			if (!b.node || !b.model.is_valid()) {
 				continue;
 			}
-			Saved s{ b.node, b.model->get_revision(), b.ref, {}, {}, {} };
+			Saved s{ b.node, b.model->get_revision(), b.ref->nq, b.ref->nv, {}, {}, {} };
 			for (int w : b.qpos) {
 				s.qpos.push_back(d->qpos[w]);
 			}
@@ -303,20 +519,15 @@ void MujocoWorldState::_compile() {
 	_free_compiled();
 	bindings.clear();
 	body_owner.clear();
-	settings = WorldSettings::from_project_settings();
+	geom_owner.clear();
+	_resolve_settings();
 
 	std::vector<MujocoModel3D *> order(instances.ptr(), instances.ptr() + instances.size());
 	std::sort(order.begin(), order.end(), [](MujocoModel3D *a, MujocoModel3D *b) { return b->is_greater_than(a); });
 
 	root = mj_makeSpec();
 	mjs_setString(root->modelname, "godot_mujoco_world");
-	root->option.timestep = settings.timestep;
-	root->option.integrator = settings.integrator;
-	root->option.solver = settings.solver;
-	root->option.iterations = settings.iterations;
-	root->option.tolerance = settings.tolerance;
-	root->option.cone = settings.cone;
-	root->option.impratio = settings.impratio;
+	settings.write_options(root->option);
 	vec_to_mj(settings.gravity, root->option.gravity);
 	root->strippath = 0;
 	mjsBody *root_world = mjs_findBody(root, "world");
@@ -326,28 +537,65 @@ void MujocoWorldState::_compile() {
 	mjtSize memory = 0;
 	bool memory_set = false;
 	std::vector<MujocoModel3D *> failed;
+	auto fail = [&](MujocoModel3D *node, const String &msg) {
+		errors += vformat("Instance '%s': %s\n", node->get_name(), msg);
+		failed.push_back(node);
+	};
 
 	for (MujocoModel3D *node : order) {
 		Ref<MujocoModel> model = node->get_model();
 		if (model.is_null()) {
 			continue;
 		}
+		// Composition (SPEC §6.2): a nested instance needs an attachment and a compiled parent.
+		MujocoModel3D *parent_node = node->find_parent_instance();
+		MujocoAttachment3D *attachment = nullptr;
+		int parent_index = -1;
+		if (parent_node) {
+			attachment = node->find_attachment_to(parent_node);
+			if (!attachment) {
+				fail(node, vformat("it's under MujocoModel3D '%s' without a MujocoAttachment3D in between (SPEC section 6.2).", parent_node->get_name()));
+				continue;
+			}
+			parent_index = binding_index_for(parent_node);
+			if (parent_index < 0) {
+				fail(node, vformat("its parent instance '%s' isn't compiled.", parent_node->get_name()));
+				continue;
+			}
+		}
 		const mjModel *ref = model->get_reference_model();
 		if (!ref) {
-			errors += vformat("Instance '%s': %s\n", node->get_name(), model->get_reference_error());
-			failed.push_back(node);
+			fail(node, model->get_reference_error());
 			continue;
 		}
 		mjSpec *copy = mj_copySpec(model->get_named_spec());
 		if (!copy) {
-			errors += vformat("Instance '%s': could not copy the model spec.\n", node->get_name());
-			failed.push_back(node);
+			fail(node, "could not copy the model spec.");
 			continue;
 		}
 		child_copies.push_back(copy);
 		if (copy->memory > 0) {
 			memory += copy->memory;
 			memory_set = true;
+		}
+
+		// Overrides are applied to the instance's copy (SPEC §5.2). Structural ones change the
+		// element layout, so the instance gets its own reference model.
+		PackedStringArray warnings;
+		bool structural = apply_overrides_to_spec(copy, node->get_overrides(), warnings);
+		for (const String &w : warnings) {
+			UtilityFunctions::push_warning(vformat("MuJoCo: instance '%s': %s", node->get_name(), w));
+		}
+		mjModel *own_ref = nullptr;
+		if (structural) {
+			mjSpec *tmp = mj_copySpec(copy);
+			own_ref = mj_compile(tmp, model->get_vfs());
+			String err = own_ref ? String() : String::utf8(mjs_getError(tmp));
+			mj_deleteSpec(tmp);
+			if (!own_ref) {
+				fail(node, "with its overrides: " + err);
+				continue;
+			}
 		}
 
 		// Keyframes belong to instances and are applied after compiling (SPEC §6.2).
@@ -365,13 +613,14 @@ void MujocoWorldState::_compile() {
 		mjs_setString(copy->compiler.texturedir, "");
 		copy->strippath = 0;
 		if (!_add_model_files(model)) {
-			errors += vformat("Instance '%s': could not load the model's files.\n", node->get_name());
-			failed.push_back(node);
+			if (own_ref) {
+				mj_deleteModel(own_ref);
+			}
+			fail(node, "could not load the model's files.");
 			continue;
 		}
 
-		// Attaching a world body would turn it into a body (free joints would no longer be top
-		// level), so the world body's contents are wrapped in a frame and the frame is attached.
+		// The world body's contents go into one frame, which is attached (SPEC §6.1).
 		mjsBody *cwb = mjs_findBody(copy, "world");
 		std::vector<mjsElement *> top;
 		for (mjtObj type : { mjOBJ_BODY, mjOBJ_GEOM, mjOBJ_SITE, mjOBJ_CAMERA, mjOBJ_LIGHT, mjOBJ_FRAME }) {
@@ -396,30 +645,87 @@ void MujocoWorldState::_compile() {
 		}
 		used_prefixes[prefix] = true;
 
-		mjsElement *att = mjs_attach(root_world->element, wrap->element, prefix.utf8().get_data(), "");
-		if (!att) {
-			errors += vformat("Instance '%s': attach failed: %s\n", node->get_name(), String::utf8(mjs_getError(root)));
-			failed.push_back(node);
-			continue;
-		}
 		InstanceBinding b;
 		b.node = node;
 		b.model = model;
-		b.ref = ref;
+		b.own_ref = own_ref;
+		b.ref = own_ref ? own_ref : ref;
 		b.prefix = prefix;
-		b.frame = Frame::from_transform(node->get_global_transform()).mul(up_axis_frame(node->get_up_axis()));
+		b.parent = parent_index;
+		b.attachment = attachment;
+
+		mjsElement *target = root_world->element;
+		if (parent_index < 0) {
+			b.frame = Frame::from_transform(node->get_global_transform()).mul(up_axis_frame(node->get_up_axis()));
+		} else {
+			const InstanceBinding &p = bindings[parent_index];
+			String site = attachment->get_site();
+			String body = attachment->get_body();
+			int rb = -1;
+			if (!site.is_empty()) {
+				int rs = mj_name2id(p.ref, mjOBJ_SITE, site.utf8().get_data());
+				rb = rs >= 0 ? p.ref->site_bodyid[rs] : -1;
+				if (rs < 0) {
+					fail(node, vformat("attachment '%s' names site '%s', which '%s' doesn't have.", attachment->get_name(), site, parent_node->get_name()));
+				}
+			} else if (!body.is_empty()) {
+				rb = body == "world" ? 0 : mj_name2id(p.ref, mjOBJ_BODY, body.utf8().get_data());
+				if (rb < 0) {
+					fail(node, vformat("attachment '%s' names body '%s', which '%s' doesn't have.", attachment->get_name(), body, parent_node->get_name()));
+				}
+			} else {
+				fail(node, vformat("attachment '%s' names no body or site.", attachment->get_name()));
+			}
+			if (rb < 0) {
+				if (own_ref) {
+					mj_deleteModel(own_ref);
+				}
+				continue;
+			}
+			Frame local;
+			_nested_frame(b, local);
+			if (rb == 0) {
+				if (p.parent >= 0) {
+					if (own_ref) {
+						mj_deleteModel(own_ref);
+					}
+					fail(node, "attaching to the world body of a nested instance isn't supported.");
+					continue;
+				}
+				b.attached_to_world_body = true;
+				b.frame = p.frame.mul(local);
+			} else {
+				std::string full = std::string(p.prefix.utf8().get_data()) + mj_id2name(p.ref, mjOBJ_BODY, rb);
+				mjsBody *pb = mjs_findBody(root, full.c_str());
+				if (!pb) {
+					if (own_ref) {
+						mj_deleteModel(own_ref);
+					}
+					fail(node, "the parent body isn't in the world: " + String::utf8(full.c_str()));
+					continue;
+				}
+				target = pb->element;
+				b.frame = local;
+			}
+		}
+
+		mjsElement *att = mjs_attach(target, wrap->element, prefix.utf8().get_data(), "");
+		if (!att) {
+			if (own_ref) {
+				mj_deleteModel(own_ref);
+			}
+			fail(node, "attach failed: " + String::utf8(mjs_getError(root)));
+			continue;
+		}
 		mjsFrame *af = mjs_asFrame(att);
-		for (int i = 0; i < 3; i++) {
-			af->pos[i] = b.frame.pos[i];
-		}
-		for (int i = 0; i < 4; i++) {
-			af->quat[i] = b.frame.quat[i];
-		}
+		mju_copy3(af->pos, b.frame.pos);
+		mju_copy4(af->quat, b.frame.quat);
 		bindings.push_back(b);
 
 		// A model <option> that differs from the world settings is ignored (SPEC §5.5).
 		String warn_key = vformat("%d:%d", (int64_t)model->get_instance_id(), (int64_t)model->get_revision());
-		if (!warned_options.has(warn_key)) {
+		MujocoModel3D *src = world_node ? world_node->get_options_source_instance() : nullptr;
+		if (!warned_options.has(warn_key) && src != node) {
 			warned_options[warn_key] = true;
 			mjOption def;
 			mj_defaultOption(&def);
@@ -459,7 +765,10 @@ void MujocoWorldState::_compile() {
 
 	if (!m) {
 		for (InstanceBinding &b : bindings) {
-			failed.push_back(b.node);
+			if (b.own_ref) {
+				mj_deleteModel(b.own_ref);
+				b.own_ref = nullptr;
+			}
 		}
 		bindings.clear();
 		for (MujocoModel3D *node : order) {
@@ -470,12 +779,15 @@ void MujocoWorldState::_compile() {
 		if (!last_error.is_empty()) {
 			UtilityFunctions::push_error("MuJoCo world: ", last_error);
 		}
+		generation++;
 		_emit_compiled(last_error.is_empty(), last_error);
 		return;
 	}
 
 	d = mj_makeData(m);
+	_update_gravity();
 	body_owner.assign(m->nbody, -1);
+	geom_owner.assign(m->ngeom, -1);
 
 	for (size_t bi = 0; bi < bindings.size(); bi++) {
 		InstanceBinding &b = bindings[bi];
@@ -483,11 +795,11 @@ void MujocoWorldState::_compile() {
 		auto map_ids = [&](mjtObj type, int64_t count, std::vector<int> &out) {
 			out.assign(count, -1);
 			for (int64_t i = 0; i < count; i++) {
-				const char *n = mj_id2name(ref, type, (int)i);
 				if (type == mjOBJ_BODY && i == 0) {
 					out[i] = 0;
 					continue;
 				}
+				const char *n = mj_id2name(ref, type, (int)i);
 				if (!n) {
 					continue;
 				}
@@ -501,6 +813,7 @@ void MujocoWorldState::_compile() {
 		map_ids(mjOBJ_SITE, ref->nsite, b.site);
 		map_ids(mjOBJ_ACTUATOR, ref->nu, b.actuator);
 		map_ids(mjOBJ_SENSOR, ref->nsensor, b.sensor);
+		map_ids(mjOBJ_TENDON, ref->ntendon, b.tendon);
 
 		b.qpos.assign(ref->nq, -1);
 		b.dof.assign(ref->nv, -1);
@@ -521,6 +834,11 @@ void MujocoWorldState::_compile() {
 			ERR_CONTINUE(w < 0);
 			for (int k = 0; k < ref->sensor_dim[s]; k++) {
 				b.sensordata[ref->sensor_adr[s] + k] = m->sensor_adr[w] + k;
+			}
+		}
+		for (int64_t g = 0; g < ref->ngeom; g++) {
+			if (b.geom[g] >= 0) {
+				geom_owner[b.geom[g]] = (int)bi;
 			}
 		}
 		for (int64_t i = 1; i < ref->nbody; i++) {
@@ -561,7 +879,7 @@ void MujocoWorldState::_compile() {
 		// Initial state: carried over from before the recompile, or from the instance's keyframe.
 		bool restored = false;
 		for (const Saved &s : saved) {
-			if (s.node == b.node && s.revision == b.model->get_revision() && s.ref == b.ref &&
+			if (s.node == b.node && s.revision == b.model->get_revision() && s.nq == ref->nq && s.nv == ref->nv &&
 					s.qpos.size() == b.qpos.size() && s.qvel.size() == b.dof.size()) {
 				for (size_t k = 0; k < b.qpos.size(); k++) {
 					d->qpos[b.qpos[k]] = s.qpos[k];
@@ -640,7 +958,7 @@ void MujocoWorldState::apply_initial_state(InstanceBinding &b, const String &p_k
 		int wa = m->jnt_qposadr[w];
 		int rd = ref->jnt_dofadr[j];
 		int wd = m->jnt_dofadr[w];
-		bool free_root = type == mjJNT_FREE && ref->body_parentid[ref->jnt_bodyid[j]] == 0;
+		bool free_root = type == mjJNT_FREE && ref->body_parentid[ref->jnt_bodyid[j]] == 0 && b.parent < 0;
 		if (free_root) {
 			b.frame.apply_point(q + ra, d->qpos + wa);
 			mju_mulQuat(d->qpos + wa + 3, b.frame.quat, q + ra + 3);
@@ -723,15 +1041,7 @@ void MujocoWorldState::apply_initial_state(InstanceBinding &b, const String &p_k
 void MujocoWorldState::teleport_instance(InstanceBinding &b, const Transform3D &p_transform) {
 	ERR_FAIL_COND(!m || !d);
 	Frame target = Frame::from_transform(p_transform).mul(up_axis_frame(b.node->get_up_axis()));
-	// delta = target * frame^-1
-	Frame inv;
-	mju_negQuat(inv.quat, b.frame.quat);
-	mjtNum p[3];
-	mju_rotVecQuat(p, b.frame.pos, inv.quat);
-	for (int i = 0; i < 3; i++) {
-		inv.pos[i] = -p[i];
-	}
-	Frame delta = target.mul(inv);
+	Frame delta = target.mul(b.frame.inverse());
 	const mjModel *ref = b.ref;
 	for (int64_t j = 0; j < ref->njnt; j++) {
 		int w = b.joint[j];
@@ -747,7 +1057,6 @@ void MujocoWorldState::teleport_instance(InstanceBinding &b, const Transform3D &
 		mju_copy4(qp + 3, nq);
 		mju_zero(d->qvel + m->jnt_dofadr[w], 6);
 	}
-	b.frame = target;
 	b.pending_move = true; // welded roots follow (applied below)
 	_apply_moves(false);
 	forward();
@@ -758,13 +1067,30 @@ void MujocoWorldState::_apply_moves(bool p_editor) {
 		return;
 	}
 	bool any = false;
-	for (InstanceBinding &b : bindings) {
+	for (size_t bi = 0; bi < bindings.size(); bi++) {
+		InstanceBinding &b = bindings[bi];
 		if (!b.pending_move || !b.node) {
 			continue;
 		}
 		b.pending_move = false;
+		Frame f;
+		if (b.parent < 0) {
+			f = Frame::from_transform(b.node->get_global_transform()).mul(up_axis_frame(b.node->get_up_axis()));
+		} else {
+			if (!_nested_frame(b, f)) {
+				continue;
+			}
+			if (b.attached_to_world_body) {
+				f = bindings[b.parent].frame.mul(f);
+			}
+		}
+		// Nested instances are notified each time their attachment follows its body; only a
+		// changed attachment frame moves them.
+		if (f.equals(b.frame)) {
+			continue;
+		}
 		any = true;
-		b.frame = Frame::from_transform(b.node->get_global_transform()).mul(up_axis_frame(b.node->get_up_axis()));
+		b.frame = f;
 		for (const InstanceBinding::Local &l : b.welded_roots) {
 			b.frame.apply_point(l.pos, m->body_pos + 3 * l.world_id);
 			mju_mulQuat(m->body_quat + 4 * l.world_id, b.frame.quat, l.quat);
@@ -781,6 +1107,12 @@ void MujocoWorldState::_apply_moves(bool p_editor) {
 			// The editor never steps: free-floating roots follow the node too (SPEC §9.3).
 			apply_initial_state(b, b.node->get_keyframe(), true);
 		}
+		// Instances attached to this one's world body follow it.
+		for (size_t ci = bi + 1; ci < bindings.size(); ci++) {
+			if (bindings[ci].parent == (int)bi && bindings[ci].attached_to_world_body) {
+				bindings[ci].pending_move = true;
+			}
+		}
 	}
 	if (any && p_editor) {
 		mj_forward(m, d);
@@ -788,16 +1120,16 @@ void MujocoWorldState::_apply_moves(bool p_editor) {
 }
 
 void MujocoWorldState::forward() {
-	if (m && d) {
+	if (m && d && !in_step) {
 		mj_forward(m, d);
 	}
 }
 
 void MujocoWorldState::physics_tick(double p_delta) {
-	if (settings.step_mode != 0 && m) {
-		return; // MANUAL mode arrives in M2
-	}
 	if (!ensure_compiled()) {
+		return;
+	}
+	if (settings.step_mode != 0 || !_should_step()) {
 		return;
 	}
 	_apply_moves(false);
@@ -805,35 +1137,77 @@ void MujocoWorldState::physics_tick(double p_delta) {
 
 	// Substep accumulator (SPEC §7.1 point 4), in units of timesteps. The remainder is carried
 	// exactly; the epsilon only absorbs rounding of p_delta / timestep (e.g. 7.9999999999).
-	accumulator += p_delta / settings.timestep;
+	accumulator += p_delta / m->opt.timestep;
 	double whole = std::floor(accumulator + 1e-9);
 	accumulator -= whole;
 	int n = (int)whole;
 	if (n == 0 && !warned_short_tick && p_delta > 0.0) {
 		warned_short_tick = true;
 		UtilityFunctions::push_warning(vformat("MuJoCo: a physics tick (%.5f s) is shorter than the timestep (%.5f s); some ticks run no substep.",
-				p_delta, settings.timestep));
+				p_delta, m->opt.timestep));
 	}
+	_advance(n);
+}
+
+void MujocoWorldState::manual_step(int p_substeps) {
+	if (!ensure_compiled()) {
+		return;
+	}
+	_apply_moves(false);
+	ticks++;
+	int n = p_substeps;
+	if (n < 0) {
+		// One tick's worth, through the accumulator, independent of Engine.time_scale (SPEC §7.7).
+		accumulator += (1.0 / (double)Engine::get_singleton()->get_physics_ticks_per_second()) / m->opt.timestep;
+		double whole = std::floor(accumulator + 1e-9);
+		accumulator -= whole;
+		n = (int)whole;
+	}
+	_advance(n);
+}
+
+void MujocoWorldState::_advance(int p_substeps) {
+	_update_gravity();
 	uint64_t t0 = Time::get_singleton()->get_ticks_usec();
-	for (int i = 0; i < n; i++) {
+	in_step = true;
+	MujocoWorldState *prev = g_stepping;
+	g_stepping = this;
+	for (int i = 0; i < p_substeps; i++) {
 		mj_step(m, d);
+	}
+	g_stepping = prev;
+	in_step = false;
+	if (constants_pending) {
+		constants_pending = false;
+		refresh_model_constants(m, nullptr);
 	}
 	// After mj_step, positions and sensors describe the start of the last substep. Recompute
 	// them for the integrated state so write-back, handles and sensors agree with qpos (SPEC
-	// §7.1 point 5). mj_forward doesn't change the state or the warm start, so the trajectory
-	// is unaffected.
-	if (n > 0) {
+	// §7.1 point 5). mj_forward doesn't change the state or the warm start, and controllers
+	// don't run in it, so the trajectory is unaffected.
+	if (p_substeps > 0) {
 		mj_forward(m, d);
 	}
 	// Applied forces act for one tick, like RigidBody3D.apply_force (SPEC §5.4).
 	mju_zero(d->xfrc_applied, 6 * m->nbody);
 	last_step_usec = (double)(Time::get_singleton()->get_ticks_usec() - t0);
-	last_substeps = n;
-	substeps_total += n;
+	last_substeps = p_substeps;
+	substeps_total += p_substeps;
 
 	write_back();
+	_update_contacts();
 	if (world_node) {
 		world_node->emit_signal("stepped", d->time);
+	}
+}
+
+void MujocoWorldState::_update_contacts() {
+	if (monitored.is_empty()) {
+		return;
+	}
+	Vector<Ref<MujocoBody>> list = monitored;
+	for (Ref<MujocoBody> &h : list) {
+		h->_update_contacts(this);
 	}
 }
 
@@ -841,7 +1215,7 @@ void MujocoWorldState::editor_process() {
 	if (dirty) {
 		uint64_t now = Time::get_singleton()->get_ticks_usec();
 		if (now - dirty_since_usec < 250000) {
-			return; // debounce (SPEC section 9.3)
+			return; // debounce (SPEC §9.3)
 		}
 		_compile();
 		return;
@@ -897,6 +1271,67 @@ Error MujocoWorldState::save_mjcf(const String &p_path) {
 	return OK;
 }
 
+// ---------------------------------------------------------------------------------------------
+// State (SPEC §5.5 save_state / load_state)
+
+static const uint32_t STATE_MAGIC = 0x54534d47; // "GMST"
+static const uint32_t STATE_VERSION = 1;
+
+uint64_t MujocoWorldState::_signature() const {
+	uint64_t h = 1469598103934665603ull;
+	auto mix = [&](const void *p, size_t n) {
+		const unsigned char *c = (const unsigned char *)p;
+		for (size_t i = 0; i < n; i++) {
+			h = (h ^ c[i]) * 1099511628211ull;
+		}
+	};
+	int64_t sizes[] = { (int64_t)m->nq, (int64_t)m->nv, (int64_t)m->na, (int64_t)m->nu, (int64_t)m->nbody,
+		(int64_t)m->njnt, (int64_t)m->ngeom, (int64_t)m->nmocap, (int64_t)m->nsensordata, (int64_t)m->nuserdata };
+	mix(sizes, sizeof(sizes));
+	mix(m->names, (size_t)m->nnames);
+	return h;
+}
+
+struct StateHeader {
+	uint32_t magic;
+	uint32_t version;
+	uint64_t signature;
+	double accumulator;
+	int64_t substeps_total;
+	int64_t ticks;
+	int64_t nstate;
+};
+
+PackedByteArray MujocoWorldState::save_state() {
+	PackedByteArray out;
+	ERR_FAIL_COND_V_MSG(!ensure_compiled(), out, "save_state: the MuJoCo world isn't compiled.");
+	int n = mj_stateSize(m, mjSTATE_INTEGRATION);
+	StateHeader h{ STATE_MAGIC, STATE_VERSION, _signature(), accumulator, substeps_total, ticks, n };
+	out.resize(sizeof(StateHeader) + sizeof(mjtNum) * n);
+	memcpy(out.ptrw(), &h, sizeof(h));
+	mj_getState(m, d, (mjtNum *)(out.ptrw() + sizeof(h)), mjSTATE_INTEGRATION);
+	return out;
+}
+
+Error MujocoWorldState::load_state(const PackedByteArray &p_state) {
+	ERR_FAIL_COND_V_MSG(!ensure_compiled(), ERR_UNCONFIGURED, "load_state: the MuJoCo world isn't compiled.");
+	ERR_FAIL_COND_V_MSG(p_state.size() < (int64_t)sizeof(StateHeader), ERR_INVALID_DATA, "load_state: not a MuJoCo world state.");
+	StateHeader h;
+	memcpy(&h, p_state.ptr(), sizeof(h));
+	ERR_FAIL_COND_V_MSG(h.magic != STATE_MAGIC || h.version != STATE_VERSION, ERR_INVALID_DATA, "load_state: not a MuJoCo world state.");
+	ERR_FAIL_COND_V_MSG(h.signature != _signature(), ERR_INVALID_DATA, "load_state: the state belongs to a different compiled world.");
+	int n = mj_stateSize(m, mjSTATE_INTEGRATION);
+	ERR_FAIL_COND_V_MSG(h.nstate != n || p_state.size() != (int64_t)(sizeof(h) + sizeof(mjtNum) * n), ERR_INVALID_DATA,
+			"load_state: the state belongs to a different compiled world.");
+	mj_setState(m, d, (const mjtNum *)(p_state.ptr() + sizeof(h)), mjSTATE_INTEGRATION);
+	accumulator = h.accumulator;
+	substeps_total = h.substeps_total;
+	ticks = h.ticks;
+	mj_forward(m, d);
+	write_back();
+	return OK;
+}
+
 Dictionary MujocoWorldState::get_stats() const {
 	Dictionary s;
 	s["sim_time"] = d ? d->time : 0.0;
@@ -910,8 +1345,10 @@ Dictionary MujocoWorldState::get_stats() const {
 	s["solver_iterations"] = d ? d->solver_niter[0] : 0;
 	s["adopted_bodies"] = 0;
 	s["accumulator"] = accumulator;
-	s["timestep"] = settings.timestep;
+	s["timestep"] = m ? m->opt.timestep : settings.timestep;
+	s["gravity"] = m ? vec_from_mj(m->opt.gravity) : settings.gravity;
 	s["instances"] = (int64_t)bindings.size();
+	s["controllers"] = (int64_t)controllers.size();
 	s["last_error"] = last_error;
 	return s;
 }
@@ -978,7 +1415,7 @@ void MujocoServer::release_world_if_empty(uint64_t p_world) {
 
 void MujocoServer::_on_physics_frame() {
 	if (Engine::get_singleton()->is_editor_hint()) {
-		return; // the editor never steps (SPEC section 9.3)
+		return; // the editor never steps (SPEC §9.3)
 	}
 	double delta = Engine::get_singleton()->get_time_scale() / (double)Engine::get_singleton()->get_physics_ticks_per_second();
 	Vector<MujocoWorldState *> list;

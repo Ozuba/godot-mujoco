@@ -22,8 +22,11 @@ using namespace godot;
 
 class MujocoModel3D;
 class MujocoWorld;
+class MujocoAttachment3D;
+class MujocoController;
+class MujocoBody;
 
-// World settings (SPEC §5.5). M1 reads them from Project Settings; MujocoWorld properties come in M2.
+// World settings (SPEC §5.5): Project Settings, replaced by MujocoWorld properties when present.
 struct WorldSettings {
 	double timestep = 0.002;
 	int integrator = mjINT_IMPLICITFAST;
@@ -32,23 +35,32 @@ struct WorldSettings {
 	double tolerance = 1e-8;
 	int cone = mjCONE_PYRAMIDAL;
 	double impratio = 1.0;
+	bool custom_gravity = false;
 	Vector3 gravity = Vector3(0, -9.8, 0);
 	int step_mode = 0; // 0 PHYSICS_TICK, 1 MANUAL
+	bool paused = false;
 	int64_t arena_size = 0;
 
 	static WorldSettings from_project_settings();
 	static void register_project_settings();
+	void write_options(mjOption &o) const;
 };
 
 // One MujocoModel3D placed in the compiled world. Element maps go from the instance's own
-// reference model (MujocoModel::get_reference_model) to ids in the world model.
+// reference model to ids in the world model.
 struct InstanceBinding {
 	MujocoModel3D *node = nullptr;
 	Ref<MujocoModel> model;
 	const mjModel *ref = nullptr;
+	mjModel *own_ref = nullptr; // per-instance reference model, with structural overrides
 	String prefix;
-	Frame frame; // instance transform * up-axis rotation, in the world frame
-	std::vector<int> body, joint, geom, site, actuator, sensor;
+	// Root instances: instance transform * up-axis rotation, in the world frame.
+	// Nested instances: attachment frame relative to the parent body (SPEC §6.2).
+	Frame frame;
+	int parent = -1; // binding index of the parent instance, -1 for root instances
+	MujocoAttachment3D *attachment = nullptr;
+	bool attached_to_world_body = false;
+	std::vector<int> body, joint, geom, site, actuator, sensor, tendon;
 	std::vector<int> qpos, dof, sensordata;
 	struct Local {
 		int world_id;
@@ -57,12 +69,14 @@ struct InstanceBinding {
 	};
 	std::vector<Local> welded_roots, world_geoms, world_sites;
 	bool pending_move = false;
+	const std::vector<int> *ids_for(mjtObj p_type) const;
 };
 
 class MujocoWorldState {
 public:
 	uint64_t world_id = 0; // instance id of the World3D
 	Vector<MujocoModel3D *> instances;
+	Vector<MujocoController *> controllers;
 	MujocoWorld *world_node = nullptr;
 
 	WorldSettings settings;
@@ -75,12 +89,15 @@ public:
 	mjData *d = nullptr;
 	std::vector<InstanceBinding> bindings;
 	std::vector<int> body_owner; // world body id -> binding index, -1 for world-owned
+	std::vector<int> geom_owner; // world geom id -> binding index
 
 	bool dirty = true;
 	String dirty_reason = "initial build";
 	uint64_t dirty_since_usec = 0;
 	uint64_t generation = 0;
 	String last_error;
+	bool in_step = false; // inside mj_step: no compiles, no extra forwards
+	bool constants_pending = false;
 
 	// Substep accumulator in units of timesteps; keeps the exact remainder (SPEC §7.1 point 4).
 	double accumulator = 0.0;
@@ -93,17 +110,27 @@ public:
 	bool warned_short_tick = false;
 	HashMap<String, bool> warned_options;
 
+	// Bodies with contact_monitor on (SPEC §5.4).
+	Vector<Ref<MujocoBody>> monitored;
+
 	MujocoWorldState();
 	~MujocoWorldState();
 
 	void add_instance(MujocoModel3D *p_node);
 	void remove_instance(MujocoModel3D *p_node);
+	void add_controller(MujocoController *p_controller);
+	void remove_controller(MujocoController *p_controller);
 	void mark_dirty(const String &p_reason);
 	void instance_moved(MujocoModel3D *p_node);
+	// An override of p_node changed: written to mjModel at runtime when possible (SPEC §6.5).
+	void override_changed(MujocoModel3D *p_node, const String &p_key);
+	// The MujocoWorld node's settings changed: options are written directly, no recompile.
+	void settings_changed(bool p_needs_recompile);
 
 	// Compiles now if changes are pending. Returns true if a model is available.
 	bool ensure_compiled();
 	void physics_tick(double p_delta);
+	void manual_step(int p_substeps);
 	void editor_process();
 	void write_back();
 
@@ -114,8 +141,11 @@ public:
 	void forward();
 	double get_sim_time() const { return d ? d->time : 0.0; }
 	Error save_mjcf(const String &p_path);
+	PackedByteArray save_state();
+	Error load_state(const PackedByteArray &p_state);
 	Dictionary get_stats() const;
 	bool is_empty() const { return instances.is_empty() && world_node == nullptr; }
+	void run_controllers();
 
 private:
 	void _free_compiled();
@@ -123,6 +153,13 @@ private:
 	void _apply_moves(bool p_editor);
 	bool _add_model_files(const Ref<MujocoModel> &p_model);
 	void _emit_compiled(bool p_ok, const String &p_message);
+	void _resolve_settings();
+	void _update_gravity();
+	bool _should_step() const;
+	void _advance(int p_substeps);
+	void _update_contacts();
+	uint64_t _signature() const;
+	bool _nested_frame(const InstanceBinding &b, Frame &r_frame) const;
 };
 
 // Owns every world and connects them to the SceneTree. Registered as an internal class.
@@ -147,6 +184,7 @@ public:
 	MujocoServer();
 	~MujocoServer();
 
+	SceneTree *get_tree() const { return tree; }
 	void connect_tree(SceneTree *p_tree);
 	MujocoWorldState *get_world(uint64_t p_world, bool p_create);
 	void release_world_if_empty(uint64_t p_world);

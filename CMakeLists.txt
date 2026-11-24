@@ -16,8 +16,20 @@ set_target_properties(mujoco PROPERTIES
   IMPORTED_SONAME "libmujoco.so.${MUJOCO_VERSION}"
   INTERFACE_INCLUDE_DIRECTORIES "${MUJOCO_DIR}/include")
 
+# Field tables for the spec-editing bindings, generated from the pinned mjspec.h (SPEC §5.6).
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(GM_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/gen")
+add_custom_command(
+  OUTPUT "${GM_GEN_DIR}/mjs_fields.gen.h"
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${GM_GEN_DIR}"
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_spec_fields.py"
+          "${MUJOCO_DIR}/include/mujoco/mjspec.h" "${GM_GEN_DIR}/mjs_fields.gen.h"
+  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_spec_fields.py" "${MUJOCO_DIR}/include/mujoco/mjspec.h"
+  COMMENT "Generating mjSpec field tables")
+
 file(GLOB GM_SOURCES CONFIGURE_DEPENDS src/*.cpp)
-add_library(godot_mujoco SHARED ${GM_SOURCES})
+add_library(godot_mujoco SHARED ${GM_SOURCES} "${GM_GEN_DIR}/mjs_fields.gen.h")
+target_include_directories(godot_mujoco PRIVATE "${GM_GEN_DIR}")
 target_compile_features(godot_mujoco PRIVATE cxx_std_17)
 target_link_libraries(godot_mujoco PRIVATE godot::cpp mujoco)
 # A MuJoCo version change must rebuild every translation unit (struct layouts change).

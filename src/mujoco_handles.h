@@ -9,6 +9,8 @@
 #include <godot_cpp/variant/packed_float64_array.hpp>
 #include <godot_cpp/variant/typed_array.hpp>
 
+#include <vector>
+
 namespace godot_mujoco {
 
 using namespace godot;
@@ -52,6 +54,9 @@ class MujocoBody : public MujocoHandle {
 	GDCLASS(MujocoBody, MujocoHandle)
 
 	int _free_joint(const Resolved &r) const;
+	bool contact_monitor = false;
+	std::vector<int64_t> contacts; // keys of bodies in contact at the last update
+	uint64_t contacts_generation = UINT64_MAX;
 
 protected:
 	static void _bind_methods();
@@ -69,6 +74,10 @@ public:
 	TypedArray<Dictionary> get_contacts() const;
 	double get_mass() const;
 	Vector3 get_inertia() const;
+	void set_contact_monitor(bool p_enabled);
+	bool get_contact_monitor() const { return contact_monitor; }
+	// Internal: compare the current contacts with the last ones and emit the signals.
+	void _update_contacts(MujocoWorldState *w);
 };
 
 class MujocoJoint : public MujocoHandle {

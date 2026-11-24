@@ -1,7 +1,6 @@
 #include "mujoco_world.h"
 
 #include "mujoco_model_3d.h"
-#include "mujoco_world_state.h"
 
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/viewport.hpp>
@@ -11,11 +10,23 @@
 
 namespace godot_mujoco {
 
+MujocoWorld::MujocoWorld() {
+	values = WorldSettings::from_project_settings();
+	values.custom_gravity = false;
+	values.paused = false;
+}
+
 MujocoWorldState *MujocoWorld::_state() const {
 	if (registered_world == 0 || duplicate) {
 		return nullptr;
 	}
 	return MujocoServer::get_singleton()->get_world(registered_world, false);
+}
+
+void MujocoWorld::_changed(bool p_recompile) {
+	if (MujocoWorldState *s = _state()) {
+		s->settings_changed(p_recompile);
+	}
 }
 
 void MujocoWorld::_notification(int p_what) {
@@ -29,7 +40,7 @@ void MujocoWorld::_notification(int p_what) {
 			server->connect_tree(get_tree());
 			registered_world = (uint64_t)w->get_instance_id();
 			MujocoWorldState *state = server->get_world(registered_world, true);
-					if (state->world_node && state->world_node != this) {
+			if (state->world_node && state->world_node != this) {
 				duplicate = true;
 				ERR_PRINT(vformat("A World3D can have at most one MujocoWorld; '%s' is ignored (SPEC section 5.5).", get_name()));
 				update_configuration_warnings();
@@ -37,11 +48,13 @@ void MujocoWorld::_notification(int p_what) {
 			}
 			duplicate = false;
 			state->world_node = this;
+			state->mark_dirty("MujocoWorld added");
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
 			if (MujocoWorldState *state = _state()) {
 				if (state->world_node == this) {
 					state->world_node = nullptr;
+					state->mark_dirty("MujocoWorld removed");
 				}
 				MujocoServer::get_singleton()->release_world_if_empty(registered_world);
 			}
@@ -49,6 +62,44 @@ void MujocoWorld::_notification(int p_what) {
 			duplicate = false;
 		} break;
 	}
+}
+
+MujocoModel3D *MujocoWorld::get_options_source_instance() const {
+	if (options_source.is_empty() || !is_inside_tree()) {
+		return nullptr;
+	}
+	return Object::cast_to<MujocoModel3D>(get_node_or_null(options_source));
+}
+
+#define SETTER(m_name, m_type, m_field, m_recompile) \
+	void MujocoWorld::set_##m_name(m_type p_v) {     \
+		values.m_field = p_v;                         \
+		_changed(m_recompile);                        \
+	}
+SETTER(timestep, double, timestep, false)
+SETTER(integrator, int, integrator, false)
+SETTER(solver, int, solver, false)
+SETTER(iterations, int, iterations, false)
+SETTER(tolerance, double, tolerance, false)
+SETTER(cone, int, cone, false)
+SETTER(impratio, double, impratio, false)
+SETTER(custom_gravity, bool, custom_gravity, false)
+SETTER(gravity, const Vector3 &, gravity, false)
+SETTER(step_mode, int, step_mode, false)
+SETTER(paused, bool, paused, false)
+SETTER(arena_size, int64_t, arena_size, true)
+
+void MujocoWorld::set_options_source(const NodePath &p_path) {
+	options_source = p_path;
+	_changed(false);
+}
+
+void MujocoWorld::step(int p_substeps) {
+	ERR_FAIL_COND_MSG(Engine::get_singleton()->is_editor_hint(), "MujocoWorld.step() only runs at runtime.");
+	MujocoWorldState *s = _state();
+	ERR_FAIL_NULL(s);
+	ERR_FAIL_COND_MSG(values.step_mode != STEP_MODE_MANUAL, "MujocoWorld.step() needs step_mode = MANUAL (SPEC section 7.7).");
+	s->manual_step(p_substeps);
 }
 
 double MujocoWorld::get_sim_time() const {
@@ -65,6 +116,19 @@ Error MujocoWorld::save_mjcf(const String &p_path) {
 	MujocoWorldState *s = _state();
 	ERR_FAIL_NULL_V(s, ERR_UNCONFIGURED);
 	return s->save_mjcf(p_path);
+}
+
+PackedByteArray MujocoWorld::save_state() {
+	MujocoWorldState *s = _state();
+	ERR_FAIL_NULL_V(s, PackedByteArray());
+	return s->save_state();
+}
+
+Error MujocoWorld::load_state(const PackedByteArray &p_state) {
+	ERR_FAIL_COND_V_MSG(Engine::get_singleton()->is_editor_hint(), ERR_UNAVAILABLE, "MujocoWorld.load_state() only runs at runtime.");
+	MujocoWorldState *s = _state();
+	ERR_FAIL_NULL_V(s, ERR_UNCONFIGURED);
+	return s->load_state(p_state);
 }
 
 void MujocoWorld::reset() {
@@ -90,13 +154,49 @@ PackedStringArray MujocoWorld::_get_configuration_warnings() const {
 }
 
 void MujocoWorld::_bind_methods() {
+#define BIND_PROP(m_name, m_variant, m_hint, m_hint_string)                                                 \
+	ClassDB::bind_method(D_METHOD("set_" #m_name, "value"), &MujocoWorld::set_##m_name);                    \
+	ClassDB::bind_method(D_METHOD("get_" #m_name), &MujocoWorld::get_##m_name);                             \
+	ADD_PROPERTY(PropertyInfo(Variant::m_variant, #m_name, m_hint, m_hint_string), "set_" #m_name, "get_" #m_name);
+
+	BIND_PROP(timestep, FLOAT, PROPERTY_HINT_RANGE, "0.0001,0.1,0.0001,or_greater,suffix:s")
+	BIND_PROP(integrator, INT, PROPERTY_HINT_ENUM, "Euler,RK4,Implicit,ImplicitFast")
+	BIND_PROP(solver, INT, PROPERTY_HINT_ENUM, "PGS,CG,Newton")
+	BIND_PROP(iterations, INT, PROPERTY_HINT_RANGE, "1,1000,1,or_greater")
+	BIND_PROP(tolerance, FLOAT, PROPERTY_HINT_NONE, "")
+	BIND_PROP(cone, INT, PROPERTY_HINT_ENUM, "Pyramidal,Elliptic")
+	BIND_PROP(impratio, FLOAT, PROPERTY_HINT_RANGE, "1,1000,0.01,or_greater")
+	BIND_PROP(custom_gravity, BOOL, PROPERTY_HINT_NONE, "")
+	BIND_PROP(gravity, VECTOR3, PROPERTY_HINT_NONE, "suffix:m/s²")
+	BIND_PROP(step_mode, INT, PROPERTY_HINT_ENUM, "Physics Tick,Manual")
+	BIND_PROP(paused, BOOL, PROPERTY_HINT_NONE, "")
+	BIND_PROP(arena_size, INT, PROPERTY_HINT_RANGE, "0,1073741824,1,or_greater,suffix:B")
+	ClassDB::bind_method(D_METHOD("set_options_source", "path"), &MujocoWorld::set_options_source);
+	ClassDB::bind_method(D_METHOD("get_options_source"), &MujocoWorld::get_options_source);
+	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "options_source", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "MujocoModel3D"), "set_options_source", "get_options_source");
+
+	ClassDB::bind_method(D_METHOD("step", "substeps"), &MujocoWorld::step, DEFVAL(-1));
 	ClassDB::bind_method(D_METHOD("get_sim_time"), &MujocoWorld::get_sim_time);
 	ClassDB::bind_method(D_METHOD("get_stats"), &MujocoWorld::get_stats);
 	ClassDB::bind_method(D_METHOD("save_mjcf", "path"), &MujocoWorld::save_mjcf);
+	ClassDB::bind_method(D_METHOD("save_state"), &MujocoWorld::save_state);
+	ClassDB::bind_method(D_METHOD("load_state", "state"), &MujocoWorld::load_state);
 	ClassDB::bind_method(D_METHOD("reset"), &MujocoWorld::reset);
 	ADD_SIGNAL(MethodInfo("compiled"));
 	ADD_SIGNAL(MethodInfo("compile_failed", PropertyInfo(Variant::STRING, "message")));
 	ADD_SIGNAL(MethodInfo("stepped", PropertyInfo(Variant::FLOAT, "sim_time")));
+
+	BIND_ENUM_CONSTANT(INTEGRATOR_EULER);
+	BIND_ENUM_CONSTANT(INTEGRATOR_RK4);
+	BIND_ENUM_CONSTANT(INTEGRATOR_IMPLICIT);
+	BIND_ENUM_CONSTANT(INTEGRATOR_IMPLICITFAST);
+	BIND_ENUM_CONSTANT(SOLVER_PGS);
+	BIND_ENUM_CONSTANT(SOLVER_CG);
+	BIND_ENUM_CONSTANT(SOLVER_NEWTON);
+	BIND_ENUM_CONSTANT(CONE_PYRAMIDAL);
+	BIND_ENUM_CONSTANT(CONE_ELLIPTIC);
+	BIND_ENUM_CONSTANT(STEP_MODE_PHYSICS_TICK);
+	BIND_ENUM_CONSTANT(STEP_MODE_MANUAL);
 }
 
 } // namespace godot_mujoco

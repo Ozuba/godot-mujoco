@@ -34,7 +34,7 @@ public:
 	float _get_priority() const override { return 1.0f; }
 	// After Godot's scene importers (order 100), so Collada and glTF meshes can be loaded.
 	int32_t _get_import_order() const override { return 200; }
-	int32_t _get_format_version() const override { return 1; }
+	int32_t _get_format_version() const override { return 2; }
 	bool _can_import_threaded() const override { return false; }
 	TypedArray<Dictionary> _get_import_options(const String &p_path, int32_t p_preset_index) const override;
 	bool _get_option_visibility(const String &p_path, const StringName &p_option_name, const Dictionary &p_options) const override { return true; }

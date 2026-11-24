@@ -8,10 +8,16 @@
 #include <godot_cpp/templates/hash_map.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
+#include <godot_cpp/variant/typed_array.hpp>
+
+#include <vector>
 
 namespace godot_mujoco {
 
 using namespace godot;
+
+class MujocoSpecElement;
+class MujocoSpecBody;
 
 class MujocoModel : public Resource {
 	GDCLASS(MujocoModel, Resource)
@@ -42,7 +48,11 @@ private:
 	bool ref_attempted = false;
 	String ref_error;
 
-	uint64_t revision = 0;
+	uint64_t revision = 0; // any change: instances recompile
+	uint64_t files_revision = 0; // file set changes: world VFS prefix
+	uint64_t spec_serial = 1; // spec freed or recreated: element wrappers become invalid
+	bool spec_modified = false; // edited in code since parsed: mjcf is regenerated on save
+	std::vector<mjSpec *> attached_specs; // children copied in with attach(), kept alive with spec
 	HashMap<String, Ref<ArrayMesh>> visual_mesh_cache;
 
 	void _invalidate();
@@ -59,7 +69,7 @@ public:
 	static Ref<MujocoModel> from_string(const String &p_xml);
 
 	void set_mjcf(const String &p_mjcf);
-	String get_mjcf() const { return mjcf; }
+	String get_mjcf() const;
 	void set_files(const Dictionary &p_files);
 	Dictionary get_files() const { return files; }
 	void set_godot_visuals(const Array &p_visuals);
@@ -96,6 +106,33 @@ public:
 	HashMap<String, Ref<ArrayMesh>> &get_visual_mesh_cache() { return visual_mesh_cache; }
 
 	PackedStringArray _names_of(mjtObj type);
+
+	// Spec editing (SPEC §5.6).
+	uint64_t get_spec_serial() const { return spec_serial; }
+	void _spec_edited();
+	Ref<MujocoSpecBody> get_world_body();
+	Ref<MujocoSpecElement> find(const String &p_kind, const String &p_name);
+	Ref<MujocoSpecBody> find_body(const String &p_name);
+	Ref<MujocoSpecElement> find_joint(const String &p_name) { return find("joint", p_name); }
+	Ref<MujocoSpecElement> find_geom(const String &p_name) { return find("geom", p_name); }
+	Ref<MujocoSpecElement> find_site(const String &p_name) { return find("site", p_name); }
+	Ref<MujocoSpecElement> find_actuator(const String &p_name) { return find("actuator", p_name); }
+	Ref<MujocoSpecElement> find_sensor(const String &p_name) { return find("sensor", p_name); }
+	Ref<MujocoSpecElement> find_tendon(const String &p_name) { return find("tendon", p_name); }
+	Ref<MujocoSpecElement> find_equality(const String &p_name) { return find("equality", p_name); }
+	Ref<MujocoSpecElement> find_keyframe(const String &p_name) { return find("key", p_name); }
+	Ref<MujocoSpecElement> find_mesh(const String &p_name) { return find("mesh", p_name); }
+	Ref<MujocoSpecElement> find_material(const String &p_name) { return find("material", p_name); }
+	TypedArray<MujocoSpecElement> get_elements(const String &p_kind);
+	Ref<MujocoSpecElement> add_actuator(const String &p_name = String());
+	Ref<MujocoSpecElement> add_sensor(const String &p_name = String());
+	Ref<MujocoSpecElement> add_tendon(const String &p_name = String());
+	Ref<MujocoSpecElement> add_equality(const String &p_name = String());
+	Ref<MujocoSpecElement> add_keyframe(const String &p_name = String());
+	Ref<MujocoSpecElement> add_material(const String &p_name = String());
+	Ref<MujocoSpecElement> add_exclude(const String &p_name = String());
+	Ref<MujocoSpecElement> add_mesh(const String &p_name, const PackedVector3Array &p_vertices, const PackedInt32Array &p_faces);
+	Ref<MujocoSpecElement> attach(const Ref<MujocoModel> &p_child, const Ref<MujocoSpecElement> &p_at, const String &p_prefix);
 };
 
 } // namespace godot_mujoco

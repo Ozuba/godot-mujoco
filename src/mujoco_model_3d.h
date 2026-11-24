@@ -6,6 +6,8 @@
 
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/variant/packed_float64_array.hpp>
+#include <godot_cpp/classes/ref_counted.hpp>
+#include <godot_cpp/templates/hash_map.hpp>
 
 namespace godot_mujoco {
 
@@ -40,6 +42,8 @@ private:
 	int up_axis = UP_AXIS_Z;
 	String keyframe;
 	Dictionary initial_joint_positions;
+	Dictionary overrides;
+	HashMap<String, Ref<RefCounted>> handle_cache; // one handle object per element (SPEC §5.4)
 	int visuals = VISUALS_NODES;
 	int visual_groups = 0b111;
 
@@ -66,6 +70,15 @@ private:
 protected:
 	static void _bind_methods();
 	void _notification(int p_what);
+	// Override properties: "<kind>/<name>/<attribute>" (SPEC §5.2).
+	bool _get(const StringName &p_name, Variant &r_ret) const;
+	bool _set(const StringName &p_name, const Variant &p_value);
+	void _get_property_list(List<PropertyInfo> *p_list) const;
+	bool _property_can_revert(const StringName &p_name) const;
+	bool _property_get_revert(const StringName &p_name, Variant &r_property) const;
+	template <typename T>
+	Ref<T> _handle(const String &p_name, int p_type);
+	bool _override_default(const String &p_key, Variant &r_value) const;
 
 public:
 	MujocoModel3D();
@@ -79,6 +92,8 @@ public:
 	String get_keyframe() const { return keyframe; }
 	void set_initial_joint_positions(const Dictionary &p_positions);
 	Dictionary get_initial_joint_positions() const { return initial_joint_positions; }
+	void set_overrides(const Dictionary &p_overrides);
+	Dictionary get_overrides() const { return overrides; }
 	void set_visuals(int p_visuals);
 	int get_visuals() const { return visuals; }
 	void set_visual_groups(int p_groups);
@@ -104,6 +119,10 @@ public:
 
 	// Internal API.
 	MujocoWorldState *get_world_state() const { return world_state; }
+	// Nearest MujocoModel3D ancestor (composition, SPEC §6.2), and the attachment between.
+	MujocoModel3D *find_parent_instance() const;
+	MujocoAttachment3D *find_attachment_to(const MujocoModel3D *p_parent) const;
+	PackedStringArray _get_configuration_warnings() const override;
 	// Returns the binding after compiling pending changes, or null.
 	InstanceBinding *get_binding();
 	void _mj_compiled(const InstanceBinding *b); // b null: removed from the world or failed

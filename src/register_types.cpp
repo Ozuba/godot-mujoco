@@ -1,8 +1,10 @@
 #include "mj_util.h"
 #include "mujoco_attachment_3d.h"
+#include "mujoco_controller.h"
 #include "mujoco_handles.h"
 #include "mujoco_model.h"
 #include "mujoco_model_3d.h"
+#include "mujoco_spec.h"
 #include "mujoco_world.h"
 #include "mujoco_world_state.h"
 
@@ -52,9 +54,11 @@ static void initialize_godot_mujoco(ModuleInitializationLevel p_level) {
 		install_mujoco_log_handlers();
 		GDREGISTER_INTERNAL_CLASS(MujocoServer);
 		GDREGISTER_CLASS(MujocoModel);
+		register_spec_classes();
 		GDREGISTER_CLASS(MujocoModel3D);
 		GDREGISTER_CLASS(MujocoAttachment3D);
 		GDREGISTER_CLASS(MujocoWorld);
+		GDREGISTER_CLASS(MujocoController);
 		GDREGISTER_ABSTRACT_CLASS(MujocoHandle);
 		GDREGISTER_ABSTRACT_CLASS(MujocoBody);
 		GDREGISTER_ABSTRACT_CLASS(MujocoJoint);

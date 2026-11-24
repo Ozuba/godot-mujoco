@@ -9,6 +9,8 @@
 #include <godot_cpp/core/object.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include <algorithm>
+
 namespace godot_mujoco {
 
 // ---------------------------------------------------------------------------------------------
@@ -246,7 +248,103 @@ Vector3 MujocoBody::get_inertia() const {
 	return vec_from_mj(r.m->body_inertia + 3 * r.id);
 }
 
+void MujocoBody::set_contact_monitor(bool p_enabled) {
+	if (contact_monitor == p_enabled) {
+		return;
+	}
+	contact_monitor = p_enabled;
+	contacts.clear();
+	contacts_generation = UINT64_MAX;
+	MujocoModel3D *inst = get_instance();
+	ERR_FAIL_COND_MSG(!inst || !inst->get_world_state(), "MujocoBody.contact_monitor: the instance is not in a MuJoCo world.");
+	Vector<Ref<MujocoBody>> &list = inst->get_world_state()->monitored;
+	Ref<MujocoBody> self(this);
+	if (p_enabled) {
+		if (list.find(self) < 0) {
+			list.push_back(self);
+		}
+	} else {
+		list.erase(self);
+	}
+}
+
+// Contacts of one body, keyed by the other body (or, for geoms on a world body, by the owning
+// instance's world body: -1 - binding index).
+static void contact_keys(MujocoWorldState *w, int body, std::vector<int64_t> &out) {
+	out.clear();
+	for (int64_t i = 0; i < w->d->ncon; i++) {
+		const mjContact &c = w->d->contact[i];
+		if (c.geom[0] < 0 || c.geom[1] < 0 || c.exclude != 0) {
+			continue;
+		}
+		int b0 = w->m->geom_bodyid[c.geom[0]];
+		int b1 = w->m->geom_bodyid[c.geom[1]];
+		if (b0 != body && b1 != body) {
+			continue;
+		}
+		int other = b0 == body ? b1 : b0;
+		int og = b0 == body ? c.geom[1] : c.geom[0];
+		int64_t key = other;
+		if (other == 0) {
+			int owner = og < (int)w->geom_owner.size() ? w->geom_owner[og] : -1;
+			key = -1 - owner;
+		}
+		if (std::find(out.begin(), out.end(), key) == out.end()) {
+			out.push_back(key);
+		}
+	}
+}
+
+static Variant contact_other(MujocoWorldState *w, int64_t key) {
+	int binding = -1;
+	String name;
+	if (key > 0) {
+		binding = key < (int64_t)w->body_owner.size() ? w->body_owner[key] : -1;
+		name = mj_name(w->m, mjOBJ_BODY, (int)key);
+	} else {
+		binding = (int)(-1 - key);
+		name = "world";
+	}
+	if (binding < 0 || binding >= (int)w->bindings.size() || !w->bindings[binding].node) {
+		return Variant();
+	}
+	InstanceBinding &b = w->bindings[binding];
+	return b.node->body(name == "world" ? name : name.trim_prefix(b.prefix));
+}
+
+void MujocoBody::_update_contacts(MujocoWorldState *w) {
+	Resolved r;
+	if (!resolve(r, false) || !w->d) {
+		return;
+	}
+	if (contacts_generation != w->generation) {
+		// Body ids changed with a recompile; start over without emitting.
+		contacts_generation = w->generation;
+		contact_keys(w, r.id, contacts);
+		return;
+	}
+	std::vector<int64_t> now;
+	contact_keys(w, r.id, now);
+	std::vector<int64_t> before = contacts;
+	contacts = now;
+	for (int64_t k : now) {
+		if (std::find(before.begin(), before.end(), k) == before.end()) {
+			emit_signal("contact_started", contact_other(w, k));
+		}
+	}
+	for (int64_t k : before) {
+		if (std::find(now.begin(), now.end(), k) == now.end()) {
+			emit_signal("contact_ended", contact_other(w, k));
+		}
+	}
+}
+
 void MujocoBody::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_contact_monitor", "enabled"), &MujocoBody::set_contact_monitor);
+	ClassDB::bind_method(D_METHOD("get_contact_monitor"), &MujocoBody::get_contact_monitor);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "contact_monitor", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_contact_monitor", "get_contact_monitor");
+	ADD_SIGNAL(MethodInfo("contact_started", PropertyInfo(Variant::OBJECT, "other")));
+	ADD_SIGNAL(MethodInfo("contact_ended", PropertyInfo(Variant::OBJECT, "other")));
 	ClassDB::bind_method(D_METHOD("get_global_transform"), &MujocoBody::get_global_transform);
 	ClassDB::bind_method(D_METHOD("set_global_transform", "transform"), &MujocoBody::set_global_transform);
 	ClassDB::bind_method(D_METHOD("get_linear_velocity"), &MujocoBody::get_linear_velocity);
