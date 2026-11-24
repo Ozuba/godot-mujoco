@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Runs every M1 acceptance test (SPEC §13) and prints a pass/fail table with the measured numbers.
+
+usage: tests/run_all.py [--godot PATH] [--skip-render] [--keep]
+  --godot        Godot 4.7 editor binary (default: $GODOT, then godot on PATH)
+  --skip-render  skip the windowed rendering check (it needs a display)
+  --keep         keep the work directory (screenshot, trajectories, exported pck)
+Prerequisites: thirdparty/fetch.sh, and the extension built (see README.md).
+"""
+import argparse, json, os, shutil, subprocess, sys, tempfile, time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROJECT = os.path.join(ROOT, "tests", "project")
+DEMO = os.path.join(ROOT, "demo")
+PY = os.path.join(ROOT, ".venv", "bin", "python")
+BIN = os.path.join(ROOT, "addons", "godot_mujoco", "bin")
+
+
+def godot(args, cwd=None, timeout=300, env=None):
+    p = subprocess.run([GODOT] + args, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
+    return p.returncode, p.stdout + p.stderr
+
+
+def result_line(output):
+    for line in output.splitlines():
+        if line.startswith("RESULT "):
+            return json.loads(line[7:])
+    return None
+
+
+def import_project(path):
+    # The first pass on a fresh project only registers the extension; its importers run on the second.
+    for _ in range(2):
+        godot(["--headless", "--path", path, "--import"], timeout=600)
+
+
+def run_test(name, extra=(), override=None, display=False):
+    cfg = os.path.join(PROJECT, "override.cfg")
+    if override:
+        with open(cfg, "w") as f:
+            f.write(override)
+    try:
+        args = ([] if display else ["--headless"]) + ["--path", PROJECT, "--audio-driver", "Dummy"]
+        if not display:
+            args += ["--fixed-fps", "60"]
+        args += ["res://main.tscn", "--", "--test=" + name] + list(extra)
+        env = dict(os.environ)
+        if display:
+            env.setdefault("DISPLAY", ":0")
+        code, out = godot(args, env=env)
+    finally:
+        if override and os.path.exists(cfg):
+            os.remove(cfg)
+    r = result_line(out)
+    if r is None:
+        tail = "\n".join(out.splitlines()[-15:])
+        return {"passed": False, "error": "no result (exit %d)\n%s" % (code, tail)}
+    return r
+
+
+def main():
+    global GODOT
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--godot", default=os.environ.get("GODOT") or shutil.which("godot"))
+    ap.add_argument("--skip-render", action="store_true")
+    ap.add_argument("--keep", action="store_true")
+    a = ap.parse_args()
+    GODOT = a.godot
+    if not GODOT or not os.path.exists(GODOT):
+        sys.exit("Godot binary not found: pass --godot or set $GODOT")
+    if not os.path.exists(os.path.join(BIN, "libgodot_mujoco.linux.template_debug.x86_64.so")):
+        sys.exit("extension not built: see README.md")
+
+    work = tempfile.mkdtemp(prefix="godot_mujoco_tests_")
+    rows = []  # (name, passed, measured)
+
+    def add(name, r, measured):
+        rows.append((name, bool(r.get("passed")), measured if r.get("passed") or "error" not in r else r["error"].splitlines()[0]))
+        print("  %-38s %s" % (name, "PASS" if r.get("passed") else "FAIL"), flush=True)
+        if not r.get("passed") and "error" in r:
+            print(r["error"])
+
+    t0 = time.time()
+    print("Preparing projects ...", flush=True)
+    subprocess.run([os.path.join(ROOT, "tests", "setup_models.sh"), PROJECT], check=True, capture_output=True)
+    subprocess.run([os.path.join(ROOT, "tests", "setup_models.sh"), DEMO], check=True, capture_output=True)
+    import_project(PROJECT)
+    import_project(DEMO)
+
+    print("Running tests ...", flush=True)
+    r = run_test("pendulum")
+    add("Pendulum period (< 0.5%)", r, "T=%.6f s, analytic %.6f s, error %.4f%%" % (r.get("period", 0), r.get("analytic", 0), 100 * r.get("rel_error", 1)) if "period" in r else "")
+
+    for model, src in (("panda", "franka_emika_panda"), ("go2", "unitree_go2")):
+        bin_path = os.path.join(work, model + ".bin")
+        xml = os.path.join(work, model, "world.xml")
+        r = run_test("compare", ["--model=" + model, "--bin=" + bin_path, "--export=" + xml])
+        if r.get("passed"):
+            p = subprocess.run([PY, "-I", os.path.join(ROOT, "tests", "reference.py"), "--model", model, "--bin", bin_path,
+                                "--export", xml, "--source", os.path.join(ROOT, "thirdparty", "menagerie", src, "scene.xml")],
+                               capture_output=True, text=True)
+            try:
+                ref = json.loads(p.stdout.strip().splitlines()[-1])
+                s, e = ref["source"], ref["export"]
+                worst = max(s["joint_max_err"], s["free_rot_max_err"])
+                r = {"passed": worst < 1e-6 and s["free_pos_max_err"] < 1e-6}
+                m = "vs source: joints %.2e rad" % s["joint_max_err"]
+                if model == "go2":
+                    m += ", base %.2e m / %.2e rad" % (s["free_pos_max_err"], s["free_rot_max_err"])
+                m += "; vs save_mjcf export: joints %.2e rad" % e["joint_max_err"]
+            except Exception as ex:  # noqa: BLE001
+                r, m = {"passed": False, "error": "reference failed: %s\n%s" % (ex, p.stderr[-2000:])}, ""
+        else:
+            m = ""
+        add("Menagerie %s vs MuJoCo, 5 s (< 1e-6)" % model, r, m)
+
+    r = run_test("import_models")
+    add("Models import, build visuals, simulate", r,
+        "visual nodes: panda %s, go2 %s; collada_arm %s Godot scenes" % (
+            r.get("panda", {}).get("mesh_nodes"), r.get("go2", {}).get("mesh_nodes"), r.get("collada_scene_visuals")) if r.get("passed") else "")
+
+    if a.skip_render:
+        rows.append(("Models render (windowed)", None, "skipped"))
+    else:
+        png = os.path.join(work, "render.png")
+        r = run_test("render_models", ["--png=" + png], display=True)
+        add("Models render (windowed)", r, "coverage %.0f%% of the frame" % (100 * r.get("coverage", 0)) if r.get("passed") else "")
+
+    for threaded in (False, True):
+        r = run_test("tick_order", override="[physics]\n3d/run_on_separate_thread=%s\n" % ("true" if threaded else "false"))
+        ok = r.get("separate_thread") == threaded
+        r["passed"] = r.get("passed") and ok
+        add("Tick order, separate thread %s" % ("on" if threaded else "off"), r,
+            "%s ticks, %s order violations, %s stale reads" % (r.get("ticks_checked"), r.get("order_violations"), r.get("stale_reads")))
+
+    r = run_test("time_scale")
+    add("time_scale 0.5 over 60 s", r, "sim %.13f s vs %.1f s, final error %.1e s, max %.2e s (< dt), substep mismatches %s" % (
+        r.get("sim_time", 0), r.get("expected", 0), r.get("final_error", 0), r.get("max_error", 0), r.get("substep_count_mismatches")) if "sim_time" in r else "")
+
+    out = os.path.join(work, "editor.json")
+    code, log = godot(["--headless", "-e", "--path", PROJECT, "--audio-driver", "Dummy", "--", "--editor-test=" + out])
+    r = result_line(log) or {"passed": False, "error": "no result (exit %d)" % code}
+    add("Editor behaviour (§9.3)", r, "compiles (%s visual nodes), %s ticks, write ignored %s, %s recompile for 20 edits, %s for a move, %s nodes saved" % (
+        r.get("visual_nodes"), r.get("ticks"), r.get("write_ignored"), r.get("recompiles_for_20_edits"), r.get("recompiles_for_move"), r.get("saved_node_count")) if "ticks" in r else "")
+
+    # Export test: .pck of the demo, run next to a copy of the engine binary with no sources.
+    exp = os.path.join(work, "export")
+    os.makedirs(exp)
+    pck = os.path.join(exp, "demo.pck")
+    godot(["--headless", "--path", DEMO, "--export-pack", "Linux", pck], timeout=600)
+    names = subprocess.run([sys.executable, os.path.join(ROOT, "tests", "pck_list.py"), pck], capture_output=True, text=True).stdout.split()
+    sources = [n for n in names if n.rsplit(".", 1)[-1] in ("mjcf", "xml", "urdf", "dae", "obj", "stl")]
+    run_dir = os.path.join(work, "run")
+    os.makedirs(run_dir)
+    shutil.copy(pck, run_dir)
+    for lib in ("libgodot_mujoco.linux.template_debug.x86_64.so", "libmujoco.so.3.17.0"):
+        shutil.copy(os.path.join(BIN, lib), run_dir)
+    exe = os.path.join(run_dir, "demo.x86_64")
+    try:
+        os.link(GODOT, exe)
+    except OSError:
+        shutil.copy(GODOT, exe)
+    p = subprocess.run([exe, "--headless", "--main-pack", "demo.pck", "--fixed-fps", "60", "--audio-driver", "Dummy", "--",
+                        "--smoke=" + os.path.join(run_dir, "smoke.json")], cwd=run_dir, capture_output=True, text=True, timeout=300)
+    r = result_line(p.stdout + p.stderr) or {"passed": False, "error": "no result (exit %d)" % p.returncode}
+    r["passed"] = r.get("passed") and not sources and r.get("source_files_present") is False
+    add("Exported .pck runs without sources", r, "pck %.1f MB, %d files, %d source files in pck; panda/go2/collada qpos finite, go2 standing at %.3f m" % (
+        os.path.getsize(pck) / 1e6, len(names), len(sources), r.get("go2_base_height", 0)) if "go2_base_height" in r else "")
+    os.remove(exe)
+
+    print()
+    w = max(len(n) for n, _, _ in rows)
+    print("%-*s  %-6s  %s" % (w, "Test", "Result", "Measured"))
+    print("-" * (w + 60))
+    for n, ok, m in rows:
+        print("%-*s  %-6s  %s" % (w, n, "SKIP" if ok is None else ("PASS" if ok else "FAIL"), m))
+    failed = [n for n, ok, _ in rows if ok is False]
+    print("-" * (w + 60))
+    print("%d passed, %d failed, %d skipped in %.0f s." % (
+        sum(1 for _, ok, _ in rows if ok), len(failed), sum(1 for _, ok, _ in rows if ok is None), time.time() - t0))
+    if a.keep:
+        print("Artifacts kept in " + work)
+    else:
+        shutil.rmtree(work, ignore_errors=True)
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -109,7 +109,7 @@ InstanceBinding *MujocoModel3D::get_binding() {
 
 bool MujocoModel3D::_check_runtime_write(const char *p_what) const {
 	if (Engine::get_singleton()->is_editor_hint()) {
-		ERR_PRINT(vformat("MujocoModel3D.%s: writes only happen at runtime, not in the editor (SPEC §9.3).", p_what));
+		ERR_PRINT(vformat("MujocoModel3D.%s: writes only happen at runtime, not in the editor (SPEC section 9.3).", p_what));
 		return false;
 	}
 	return true;

@@ -836,7 +836,7 @@ void MujocoWorldState::editor_process() {
 	if (dirty) {
 		uint64_t now = Time::get_singleton()->get_ticks_usec();
 		if (now - dirty_since_usec < 250000) {
-			return; // debounce (SPEC §9.3)
+			return; // debounce (SPEC section 9.3)
 		}
 		_compile();
 		return;
@@ -973,7 +973,7 @@ void MujocoServer::release_world_if_empty(uint64_t p_world) {
 
 void MujocoServer::_on_physics_frame() {
 	if (Engine::get_singleton()->is_editor_hint()) {
-		return; // the editor never steps (SPEC §9.3)
+		return; // the editor never steps (SPEC section 9.3)
 	}
 	double delta = Engine::get_singleton()->get_time_scale() / (double)Engine::get_singleton()->get_physics_ticks_per_second();
 	Vector<MujocoWorldState *> list;

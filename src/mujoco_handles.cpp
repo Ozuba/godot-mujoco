@@ -82,7 +82,7 @@ bool MujocoHandle::resolve(Resolved &r, bool p_error) const {
 
 bool MujocoHandle::resolve_for_write(Resolved &r) const {
 	if (Engine::get_singleton()->is_editor_hint()) {
-		ERR_PRINT("MuJoCo handles are read-only in the editor (SPEC §9.3).");
+		ERR_PRINT("MuJoCo handles are read-only in the editor (SPEC section 9.3).");
 		return false;
 	}
 	return resolve(r);

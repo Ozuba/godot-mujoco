@@ -31,7 +31,7 @@ void MujocoWorld::_notification(int p_what) {
 			MujocoWorldState *state = server->get_world(registered_world, true);
 					if (state->world_node && state->world_node != this) {
 				duplicate = true;
-				ERR_PRINT(vformat("A World3D can have at most one MujocoWorld; '%s' is ignored (SPEC §5.5).", get_name()));
+				ERR_PRINT(vformat("A World3D can have at most one MujocoWorld; '%s' is ignored (SPEC section 5.5).", get_name()));
 				update_configuration_warnings();
 				return;
 			}

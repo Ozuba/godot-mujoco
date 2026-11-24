@@ -1,0 +1,14 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="MujocoModel" path="res://models/menagerie/franka_emika_panda/scene.mjcf" id="1"]
+
+[node name="EditorScene" type="Node3D"]
+
+[node name="MujocoWorld" type="MujocoWorld" parent="."]
+
+[node name="Arm" type="MujocoModel3D" parent="."]
+model = ExtResource("1")
+keyframe = "home"
+
+[node name="Hand" type="MujocoAttachment3D" parent="Arm"]
+body = "hand"

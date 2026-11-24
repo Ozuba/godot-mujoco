@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<!-- Test robot for godot_mujoco: Collada visual and collision meshes, package:// paths. -->
+<robot name="collada_arm">
+  <link name="base">
+    <inertial><mass value="5"/><inertia ixx="0.05" iyy="0.05" izz="0.05" ixy="0" ixz="0" iyz="0"/></inertial>
+    <visual><geometry><cylinder radius="0.08" length="0.05"/></geometry><material name="grey"><color rgba="0.3 0.3 0.3 1"/></material></visual>
+    <collision><geometry><cylinder radius="0.08" length="0.05"/></geometry></collision>
+  </link>
+  <link name="link1">
+    <inertial><origin xyz="0 0 0.2"/><mass value="1"/><inertia ixx="0.014" iyy="0.014" izz="0.001" ixy="0" ixz="0" iyz="0"/></inertial>
+    <visual><geometry><mesh filename="package://collada_arm/meshes/link.dae"/></geometry></visual>
+    <collision><geometry><mesh filename="package://collada_arm/meshes/link.dae"/></geometry></collision>
+  </link>
+  <link name="link2">
+    <inertial><origin xyz="0 0 0.2"/><mass value="1"/><inertia ixx="0.014" iyy="0.014" izz="0.001" ixy="0" ixz="0" iyz="0"/></inertial>
+    <visual><geometry><mesh filename="package://collada_arm/meshes/link.dae"/></geometry></visual>
+    <collision><geometry><mesh filename="package://collada_arm/meshes/link.dae"/></geometry></collision>
+  </link>
+  <link name="gripper">
+    <inertial><origin xyz="0 0 0.04"/><mass value="0.3"/><inertia ixx="0.0002" iyy="0.0002" izz="0.0002" ixy="0" ixz="0" iyz="0"/></inertial>
+    <visual><origin xyz="0 0 0" rpy="0 0 1.5708"/><geometry><mesh filename="package://collada_arm/meshes/gripper.dae" scale="1.5 1.5 1.5"/></geometry></visual>
+    <collision><origin xyz="0 0 0" rpy="0 0 1.5708"/><geometry><mesh filename="package://collada_arm/meshes/gripper.dae" scale="1.5 1.5 1.5"/></geometry></collision>
+  </link>
+  <joint name="shoulder" type="revolute"><parent link="base"/><child link="link1"/><origin xyz="0 0 0.025"/><axis xyz="0 1 0"/><limit lower="-2" upper="2" effort="50" velocity="2"/></joint>
+  <joint name="elbow" type="revolute"><parent link="link1"/><child link="link2"/><origin xyz="0 0 0.4"/><axis xyz="0 1 0"/><limit lower="-2.5" upper="2.5" effort="30" velocity="2"/></joint>
+  <joint name="wrist" type="fixed"><parent link="link2"/><child link="gripper"/><origin xyz="0 0 0.4"/></joint>
+</robot>
