@@ -35,7 +35,7 @@ the physics server step) without an internal node in the scene. The tick length 
 After `mj_step`, MuJoCo's positions, sensors and contacts describe the start of the last substep, not the
 integrated `qpos`. The world calls `mj_forward` once after a tick's substeps, so write-back, handles and
 sensors agree with `qpos`. `mj_forward` doesn't change the state or the solver warm start, so
-trajectories are bit-identical to plain `mj_step` loops (checked by the Menagerie comparison).
+trajectories are bit-identical to plain `mj_step` loops (checked in C on the Go2 with changing controls over 300 ticks).
 
 ### D5. Attaching instances (§6.1 step 2)
 `mjs_attach` of a child's world body into a frame turns the world body into a body, so the child's free
@@ -93,3 +93,61 @@ The world map is keyed by the `World3D`'s object id. `World3D.get_rid()` returns
 "A model `<option>` that differs from the world settings" is taken to mean a value the model changed from
 MuJoCo's default that also differs from the world setting. Every model would otherwise "differ", because
 MuJoCo's default integrator is Euler and the world's is `IMPLICITFAST`.
+
+## Import (stages 2 and 3)
+
+### D14. `mjStringVec` can't cross into MuJoCo's binary (§5.1, §6.1)
+`mjStringVec` is a `std::vector<std::string>`. The official MuJoCo binary and this extension don't share a
+C++ runtime layout, so reading one that MuJoCo filled crashes (`mju_getXMLDependencies` did).
+Consequences:
+- the import log lists `<include>` files with its own scan instead of `mju_getXMLDependencies`;
+- textures defined by separate per-face files (`cubefiles`) aren't supported. Single-file cube textures
+  and skyboxes are.
+
+A later milestone can lift this by building MuJoCo from source with the same toolchain, or once MuJoCo
+gains C accessors for string vectors.
+
+### D15. URDF collision geoms go to group 3 (§5.1.1, §5.2)
+MuJoCo's URDF reader puts `<collision>` geoms in group 0 and `<visual>` geoms in group 1. With the default
+`visual_groups` (0–2), both would be drawn on top of each other. When `visual_meshes` is on, the URDF
+importer moves collision geoms from group 0 to group 3, the Menagerie convention. Geom groups don't
+affect physics. With `visual_meshes` off, URDF visuals are discarded, as MuJoCo does by default, and
+groups are untouched.
+
+### D16. Godot-side visuals on fused static bodies (§5.1.1)
+MuJoCo's URDF reader turns on `fusestatic`, so bodies without joints (e.g. links behind fixed joints, or
+the root link) are merged into their parent when the model is compiled. A visual recorded on such a body
+is attached to its nearest ancestor that has a joint, or to `world`, with the static poses composed.
+That's exact whether or not MuJoCo ends up fusing the body.
+
+### D17. Converting unsupported meshes (§5.1.1)
+- Godot's scene importers only work on files inside the project. Meshes in unsupported formats must be
+  inside `res://`; one outside fails the import with a message saying so. STL, OBJ and MSH files can be
+  anywhere, because they're read directly.
+- Collision meshes become OBJ with all of the scene's triangles, in the frame of the scene's root,
+  including Godot's interpretation of the file's `up_axis` and `unit`. MuJoCo uses their convex hull,
+  as for any collision mesh (`concave_collision = HULL`). `DECOMPOSE` is accepted as an option but logs a
+  warning and uses `HULL` until its milestone.
+- Visual meshes reference the scene Godot imported from the mesh file. That scene is a dependency of the
+  model resource and is exported with it.
+- The importers run after Godot's scene importers (`import_order` 200, scenes are 100), so the scenes
+  exist when a model is imported.
+
+### D18. `.xml` files that aren't MuJoCo models (§5.1)
+With `import_xml` on, the MJCF importer claims every `.xml` file. Godot's import plugins can't decline a file,
+so an XML file whose root isn't `<mujoco>` fails its import with "not a MuJoCo file; skipped". Such files are
+still in the project, but they have no imported resource. Projects with other XML files should name models
+`.mjcf` or keep `import_xml` off. Changing `import_xml` needs an editor restart, because Godot reads
+recognized extensions when the importers are registered.
+
+### D19. Imported resource
+The importer saves a compressed binary `MujocoModel` (`.res`). The resource holds:
+- the MJCF text from `mj_saveXMLString`, with includes flattened, asset directories removed, and file
+  names replaced by keys in its file set;
+- the file set (`files`: key → bytes);
+- the Godot-side visuals;
+- the import log, read-only in the inspector.
+
+The text is written after compiling the model against its file set, because `mj_saveXMLString` only writes compiled specs.
+For URDF, that means the MJCF is MuJoCo's compiled interpretation (fused static bodies and so on), which
+is what simulating the URDF in MuJoCo gives anyway.

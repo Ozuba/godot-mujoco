@@ -120,7 +120,7 @@ const mjVFS *MujocoModel::get_vfs() {
 }
 
 String MujocoModel::get_vfs_prefix() const {
-	return vformat("__m%d_r%d/", (int64_t)get_instance_id(), (int64_t)revision);
+	return vformat("__m%x_r%d/", (int64_t)(uint64_t)get_instance_id() & 0x7fffffffffffffff, (int64_t)revision);
 }
 
 static const mjtObj NAMED_TYPES[] = { mjOBJ_BODY, mjOBJ_JOINT, mjOBJ_GEOM, mjOBJ_SITE, mjOBJ_CAMERA,

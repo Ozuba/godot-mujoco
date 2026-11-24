@@ -7,3 +7,6 @@ config/features=PackedStringArray("4.7")
 
 [physics]
 common/physics_ticks_per_second=60
+
+[physics]
+mujoco/package_roots=PackedStringArray("res://models")

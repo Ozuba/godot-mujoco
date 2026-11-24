@@ -9,7 +9,7 @@ func _ready() -> void:
 		args[kv[0]] = kv[1] if kv.size() > 1 else ""
 	var name: String = args.get("test", "")
 	var script = load("res://tests/%s.gd" % name)
-	if script == null:
+	if script == null or not script.can_instantiate():
 		push_error("unknown test " + name)
 		get_tree().quit(2)
 		return
