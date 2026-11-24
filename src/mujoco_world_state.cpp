@@ -936,6 +936,44 @@ void MujocoWorldState::_prepare_compile() {
 	std::swap(adopt_slots, job.adopt_slots);
 }
 
+// Transforms the world-referenced points of a flex position vector (x y z per entry) by a pose.
+static int transform_world_points(mjDoubleVec *p_points, const mjStringVec *p_bodies, const double p_pos[3], const double p_quat[4]) {
+	int n = 0;
+	const double *src = mjs_getDouble(p_points, &n);
+	if (!src || n < 3) {
+		return 0;
+	}
+	std::vector<double> out(src, src + n);
+	int moved = 0;
+	for (int i = 0; 3 * i + 2 < n; i++) {
+		const char *body = mjs_getInStringVec(p_bodies, i);
+		if (!body || strcmp(body, "world") != 0) {
+			continue;
+		}
+		double r[3];
+		mju_rotVecQuat(r, out.data() + 3 * i, p_quat);
+		for (int k = 0; k < 3; k++) {
+			out[3 * i + k] = r[k] + p_pos[k];
+		}
+		moved++;
+	}
+	if (moved) {
+		mjs_setDouble(p_points, out.data(), n);
+	}
+	return moved;
+}
+
+void MujocoWorldState::_place_world_flex_points(mjSpec *p_spec, const Frame &p_frame, bool p_nested, const String &p_name, String &r_errors) {
+	for (mjsElement *e = mjs_firstElement(p_spec, mjOBJ_FLEX); e; e = mjs_nextElement(p_spec, e)) {
+		mjsFlex *f = mjs_asFlex(e);
+		int moved = transform_world_points(f->vert, f->vertbody, p_frame.pos, p_frame.quat) + transform_world_points(f->node, f->nodebody, p_frame.pos, p_frame.quat);
+		if (moved && p_nested) {
+			UtilityFunctions::push_warning(vformat("MuJoCo: instance '%s': flex '%s' has points fixed to the world; a nested instance places them relative to the world, not its parent body.",
+					p_name, String::utf8(mjs_getString(mjs_getName(e)))));
+		}
+	}
+}
+
 // Copies each instance's model spec, applies its overrides and attaches it to the new root spec.
 // Runs on the compile worker: it touches only MuJoCo specs and the plan recorded on the main
 // thread (model specs are read under the model's lock, in case a model is edited meanwhile).
@@ -1011,6 +1049,9 @@ void MujocoWorldState::_build_instances(CompileJob &p_job) {
 		for (mjsElement *e : top) {
 			mjs_setFrame(e, wrap);
 		}
+		// Flex vertices and nodes attached to the world body (pinned vertices, trilinear/quadratic
+		// rest shapes) aren't children of the frame: give them the instance pose explicitly.
+		_place_world_flex_points(copy, b.frame, !b.plan_target.empty(), b.plan_name, p_job.errors);
 		mjsElement *target = root_world->element;
 		if (!b.plan_target.empty()) {
 			mjsBody *pb = mjs_findBody(p_job.root, b.plan_target.c_str());
@@ -1121,7 +1162,12 @@ void MujocoWorldState::_finish_compile() {
 		bindings = std::move(kept);
 	}
 	if (!bindings.empty() && !m) {
-		errors += String("MuJoCo compile error: ") + String::utf8(mjs_getError(root)) + "\n";
+		String err = String::utf8(mjs_getError(root));
+		errors += String("MuJoCo compile error: ") + err + "\n";
+		if (err.contains("flex elasticity") && err.contains("integrator")) {
+			// The integrator is a world setting (SPEC §5.5): one soft body decides it for every instance.
+			errors += "Hint: set MujocoWorld.integrator (or physics/mujoco/integrator) to Euler; the integrator applies to the whole World3D.\n";
+		}
 	}
 
 	if (!m) {

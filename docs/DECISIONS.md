@@ -554,3 +554,17 @@ editor palette (3D nodes red `#fc7f7f`, others grey `#e0e0e0`, so the light them
 `MujocoSpecElement` (page with joint; inherited by the spec element classes). Their `.import` files set
 `editor/scale_with_editor_scale` and `editor/convert_colors_with_editor_theme`. The editor test checks the scene
 dock shows them instead of the stock Node/Node3D icons.
+
+### D50. Deformables (flex) and tendons
+Checked with `tests/flex_probe`: a 2D flex cloth, a 3D trilinear soft cube, a 1D flex cable with a pinned end, and a
+spatial tendon, against the same models in standalone MuJoCo 4.0.1.
+- **Bug fixed:** flex vertices and nodes attached to the world body (pinned vertices, trilinear/quadratic rest
+  shapes) aren't children of the instance's wrapping frame, so they kept model coordinates: the cable's pin landed
+  at floor height and the soft cube exploded. They're now transformed by the instance pose before attaching. For a
+  nested instance they're placed relative to the world, with a warning. Moving a welded instance at runtime without
+  recompiling doesn't move them.
+- **MuJoCo 4.0 constraints:** flex elasticity refuses the implicit integrators, and the integrator is a world
+  setting, so one soft body means `integrator = Euler` for every instance in the `World3D`; the compile error now
+  says so. `<composite>` is gone in 4.0 (cables are 1D flexcomps), and no engine plugins are shipped.
+- **Not yet supported:** flexes and tendons have no visuals (nothing draws them), Godot physics doesn't see flexes
+  (no proxies), and debug draw doesn't draw them. Mirrors are geoms, so moving Godot bodies do push flexes in MuJoCo.

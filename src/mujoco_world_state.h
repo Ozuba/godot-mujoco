@@ -347,6 +347,7 @@ private:
 	void _wait_compile();
 	void _finish_compile();
 	void _build_instances(CompileJob &p_job);
+	static void _place_world_flex_points(mjSpec *p_spec, const Frame &p_frame, bool p_nested, const String &p_name, String &r_errors);
 	void _apply_moves(bool p_editor);
 	void _physics_tick(double p_delta);
 	bool _add_model_files(const Ref<MujocoModel> &p_model);
