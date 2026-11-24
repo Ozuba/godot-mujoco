@@ -44,5 +44,9 @@ func _physics_process(_d: float) -> void:
 		ok = ok and entry["finite"] and (v["mesh_nodes"] + v["godot_scene_visuals"]) > 0
 	data["collada_scene_visuals"] = data["collada_arm"]["godot_scene_visuals"]
 	ok = ok and data["collada_arm"]["godot_scene_visuals"] == 3
+	# Per-face cube textures (cubefiles) are read into the file set (DECISIONS.md D14).
+	var cube = load("res://models/cube_texture/cube_texture.mjcf")
+	data["cubefiles_import"] = cube is MujocoModel and cube.validate() == "" and cube.files.size() == 6
+	ok = ok and data["cubefiles_import"]
 	data["sim_time"] = world.get_sim_time()
 	finish(ok, data)

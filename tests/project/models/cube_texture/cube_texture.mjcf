@@ -1,0 +1,13 @@
+<mujoco model="cube texture">
+  <compiler texturedir="faces"/>
+  <asset>
+    <texture name="sky" type="skybox" fileright="right.png" fileleft="left.png" fileup="up.png"
+             filedown="down.png" filefront="front.png" fileback="back.png"/>
+    <texture name="dice" type="cube" fileright="right.png" fileleft="left.png" fileup="up.png"
+             filedown="down.png" filefront="front.png" fileback="back.png"/>
+    <material name="dice" texture="dice"/>
+  </asset>
+  <worldbody>
+    <body name="die" pos="0 0 0.5"><freejoint/><geom type="box" size="0.05 0.05 0.05" material="dice"/></body>
+  </worldbody>
+</mujoco>
