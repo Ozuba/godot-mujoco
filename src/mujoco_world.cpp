@@ -88,6 +88,10 @@ SETTER(gravity, const Vector3 &, gravity, false)
 SETTER(step_mode, int, step_mode, false)
 SETTER(paused, bool, paused, false)
 SETTER(arena_size, int64_t, arena_size, true)
+SETTER(share_static_geometry, bool, share_static_geometry, true)
+SETTER(share_layers, int64_t, share_layers, true)
+SETTER(share_radius, double, share_radius, true)
+SETTER(proxies, bool, proxies, true)
 
 void MujocoWorld::set_options_source(const NodePath &p_path) {
 	options_source = p_path;
@@ -171,6 +175,11 @@ void MujocoWorld::_bind_methods() {
 	BIND_PROP(step_mode, INT, PROPERTY_HINT_ENUM, "Physics Tick,Manual")
 	BIND_PROP(paused, BOOL, PROPERTY_HINT_NONE, "")
 	BIND_PROP(arena_size, INT, PROPERTY_HINT_RANGE, "0,1073741824,1,or_greater,suffix:B")
+	ADD_GROUP("Godot physics", "");
+	BIND_PROP(share_static_geometry, BOOL, PROPERTY_HINT_NONE, "")
+	BIND_PROP(share_layers, INT, PROPERTY_HINT_LAYERS_3D_PHYSICS, "")
+	BIND_PROP(share_radius, FLOAT, PROPERTY_HINT_RANGE, "0,1000,0.01,or_greater,suffix:m")
+	BIND_PROP(proxies, BOOL, PROPERTY_HINT_NONE, "")
 	ClassDB::bind_method(D_METHOD("set_options_source", "path"), &MujocoWorld::set_options_source);
 	ClassDB::bind_method(D_METHOD("get_options_source"), &MujocoWorld::get_options_source);
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "options_source", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "MujocoModel3D"), "set_options_source", "get_options_source");

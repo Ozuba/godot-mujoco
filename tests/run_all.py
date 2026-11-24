@@ -187,6 +187,27 @@ def main():
     add("M2 runtime override, code models, settings", r, "override: 0 recompiles, effect %s; code model == XML (diff %s); manual step %s s; space gravity %s; pause; contacts %s" % (
         r.get("runtime_override_takes_effect"), r.get("code_model_matches_xml"), r.get("manual_step"), r.get("space_gravity_followed"), r.get("contact_signal")) if "manual_step" in r else "")
 
+    # ---- M3 -----------------------------------------------------------------------------
+    r = run_test("static_drop")
+    add("M3 box rests on shared decomposed level", r, "%s convex pieces, at rest (%.1e m/s), penetration %.4f m <= margin %.3f, %s contacts with %s; hull bloat %.3f m" % (
+        r.get("convex_pieces"), r.get("speed", 0), r.get("penetration", 0), r.get("margin", 0), r.get("contacts"), r.get("contact_other"),
+        r.get("surface_gap", 0)) if "penetration" in r else "")
+
+    jolt = '3d/physics_engine="Jolt Physics"\n'
+    r = run_test("raycast", override="[physics]\n" + jolt)
+    add("M3 raycast hits moving arm, returns handle", r, "%s/%s rays hit %s; hand moved %.2f m; %s proxies (%s)" % (
+        r.get("arm_hits"), r.get("rays"), r.get("hit_bodies"), r.get("hand_travel", 0), r.get("proxies"), r.get("physics_engine")) if "rays" in r else "")
+
+    for threaded in (False, True):
+        r = run_test("ball_bounce", override="[physics]\n" + jolt + "3d/run_on_separate_thread=%s\n" % ("true" if threaded else "false"))
+        r["passed"] = r.get("passed") and r.get("engine") == "Jolt Physics" and r.get("separate_thread") == threaded
+        add("M3 Jolt ball bounces off arm, thread %s" % ("on" if threaded else "off"), r, "closest x %.3f m, comes back at %.2f m/s (%s)" % (
+            r.get("closest_x", 0), r.get("max_vx_back", 0), r.get("engine")) if "closest_x" in r else "")
+
+    r = run_test("m3_api")
+    add("M3 shape mapping and change tracking", r, "%s shared geoms; rests on height map %.3f, plane %.3f, capsule %.3f; move/add recompile once, still: none" % (
+        r.get("shared_geoms"), r.get("rests_on_heightmap_peak", 0), r.get("rests_on_world_boundary", 0), r.get("rests_on_capsule", 0)) if "shared_geoms" in r else "")
+
     out = os.path.join(work, "editor.json")
     code, log = godot(["--headless", "-e", "--path", PROJECT, "--audio-driver", "Dummy", "--", "--editor-test=" + out], timeout=120)
     r = result_line(log) or {"passed": False, "error": "no result (exit %d)" % code}

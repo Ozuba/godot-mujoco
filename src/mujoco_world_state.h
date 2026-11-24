@@ -4,6 +4,7 @@
 
 #include "mj_util.h"
 #include "mujoco_model.h"
+#include "mujoco_static.h"
 
 #include <mujoco/mujoco.h>
 
@@ -40,6 +41,10 @@ struct WorldSettings {
 	int step_mode = 0; // 0 PHYSICS_TICK, 1 MANUAL
 	bool paused = false;
 	int64_t arena_size = 0;
+	bool share_static_geometry = true;
+	int64_t share_layers = 1;
+	double share_radius = 0.0;
+	bool proxies = true;
 
 	static WorldSettings from_project_settings();
 	static void register_project_settings();
@@ -113,6 +118,20 @@ public:
 	// Bodies with contact_monitor on (SPEC §5.4).
 	Vector<Ref<MujocoBody>> monitored;
 
+	// Shared static geometry (SPEC §6.4).
+	std::vector<StaticWatch> static_watched;
+	std::vector<ObjectID> geom_static; // world geom id -> StaticBody3D it was shared from
+	int static_geom_count = 0;
+
+	// Proxies (SPEC §7.2): kinematic bodies in Godot's physics server following MuJoCo bodies.
+	struct Proxy {
+		RID body;
+		std::vector<RID> shapes;
+		int world_body = -1;
+		Ref<MujocoBody> handle;
+	};
+	std::vector<Proxy> proxies;
+
 	MujocoWorldState();
 	~MujocoWorldState();
 
@@ -149,6 +168,9 @@ public:
 	Dictionary get_stats() const;
 	bool is_empty() const { return instances.is_empty() && world_node == nullptr; }
 	void run_controllers();
+	// Marks the world dirty if a shared static body moved or changed (SPEC §6.4).
+	void poll_static();
+	void static_scene_changed() { if (settings.share_static_geometry) { mark_dirty("static geometry changed"); } }
 
 private:
 	void _free_compiled();
@@ -163,6 +185,9 @@ private:
 	void _update_contacts();
 	uint64_t _signature() const;
 	bool _nested_frame(const InstanceBinding &b, Frame &r_frame) const;
+	void _create_proxies();
+	void _free_proxies();
+	void _update_proxies();
 };
 
 // Owns every world and connects them to the SceneTree. Registered as an internal class.
@@ -175,6 +200,8 @@ class MujocoServer : public Object {
 
 	void _on_physics_frame();
 	void _on_process_frame();
+	void _on_node_changed(Node *p_node);
+	void _on_static_shape_changed();
 
 protected:
 	static void _bind_methods() {}
@@ -191,6 +218,7 @@ public:
 	void connect_tree(SceneTree *p_tree);
 	MujocoWorldState *get_world(uint64_t p_world, bool p_create);
 	void release_world_if_empty(uint64_t p_world);
+	void watch_shape(const Ref<Resource> &p_shape);
 };
 
 } // namespace godot_mujoco

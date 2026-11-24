@@ -25,6 +25,38 @@ func _ready() -> void:
 			return
 	panda_home = panda.get_ctrl()
 	go2_home = go2.get_qpos()
+	_spawn_godot_props()
+
+# Godot physics next to MuJoCo (SPEC M3): a Godot floor (shared into MuJoCo) and balls rolled at the
+# robots; they bounce off the robots' proxies.
+func _spawn_godot_props() -> void:
+	var floor_body := StaticBody3D.new()
+	floor_body.name = "GodotFloor"
+	var fs := CollisionShape3D.new()
+	fs.shape = WorldBoundaryShape3D.new()
+	floor_body.add_child(fs)
+	add_child(floor_body)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.95, 0.75, 0.1)
+	for i in 3:
+		var ball := RigidBody3D.new()
+		ball.name = "Ball%d" % i
+		ball.mass = 0.3
+		var cs := CollisionShape3D.new()
+		var sphere := SphereShape3D.new()
+		sphere.radius = 0.06
+		cs.shape = sphere
+		ball.add_child(cs)
+		var mi := MeshInstance3D.new()
+		var mesh := SphereMesh.new()
+		mesh.radius = 0.06
+		mesh.height = 0.12
+		mi.mesh = mesh
+		mi.material_override = mat
+		ball.add_child(mi)
+		ball.position = Vector3(-1.2 + 1.2 * i - 0.2, 0.06, 1.5)
+		ball.linear_velocity = Vector3(0, 0, -2.5)
+		add_child(ball)
 
 func _physics_process(_delta: float) -> void:
 	tick += 1

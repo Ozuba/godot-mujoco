@@ -97,6 +97,8 @@ bool MujocoHandle::is_valid() const {
 
 void MujocoHandle::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_valid"), &MujocoHandle::is_valid);
+	ClassDB::bind_method(D_METHOD("get_instance"), &MujocoHandle::get_instance);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "instance", PROPERTY_HINT_NODE_TYPE, "MujocoModel3D", PROPERTY_USAGE_NONE), "", "get_instance");
 	ClassDB::bind_method(D_METHOD("get_name"), &MujocoHandle::get_name);
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "name", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_READ_ONLY | PROPERTY_USAGE_EDITOR), "", "get_name");
 }
@@ -225,7 +227,13 @@ TypedArray<Dictionary> MujocoBody::get_contacts() const {
 		dct["depth"] = -c.dist;
 		Variant other_v;
 		String other_name = mj_name(r.m, mjOBJ_BODY, other);
-		if (other > 0 && other < (int)r.w->body_owner.size() && r.w->body_owner[other] >= 0) {
+		int other_geom = b1 == r.id ? c.geom[0] : c.geom[1];
+		if (other == 0 && other_geom < (int)r.w->geom_static.size() && r.w->geom_static[other_geom].is_valid()) {
+			// Shared static geometry: the Godot body it came from (SPEC §5.4).
+			Object *node = ObjectDB::get_instance(r.w->geom_static[other_geom]);
+			other_v = node;
+			other_name = node ? String(Object::cast_to<Node>(node)->get_name()) : String();
+		} else if (other > 0 && other < (int)r.w->body_owner.size() && r.w->body_owner[other] >= 0) {
 			InstanceBinding &ob = r.w->bindings[r.w->body_owner[other]];
 			if (ob.node) {
 				other_v = ob.node->body(other_name.trim_prefix(ob.prefix));
@@ -286,8 +294,12 @@ static void contact_keys(MujocoWorldState *w, int body, std::vector<int64_t> &ou
 		int og = b0 == body ? c.geom[1] : c.geom[0];
 		int64_t key = other;
 		if (other == 0) {
-			int owner = og < (int)w->geom_owner.size() ? w->geom_owner[og] : -1;
-			key = -1 - owner;
+			if (og < (int)w->geom_static.size() && w->geom_static[og].is_valid()) {
+				key = -(int64_t)(uint64_t)w->geom_static[og]; // shared static body: its object id
+			} else {
+				int owner = og < (int)w->geom_owner.size() ? w->geom_owner[og] : -1;
+				key = -1 - owner;
+			}
 		}
 		if (std::find(out.begin(), out.end(), key) == out.end()) {
 			out.push_back(key);
@@ -296,6 +308,9 @@ static void contact_keys(MujocoWorldState *w, int body, std::vector<int64_t> &ou
 }
 
 static Variant contact_other(MujocoWorldState *w, int64_t key) {
+	if (key < -((int64_t)1 << 31)) {
+		return ObjectDB::get_instance(ObjectID((uint64_t)(-key)));
+	}
 	int binding = -1;
 	String name;
 	if (key > 0) {

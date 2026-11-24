@@ -15,6 +15,10 @@
 #include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/world3d.hpp>
+#include <godot_cpp/classes/collision_shape3d.hpp>
+#include <godot_cpp/classes/static_body3d.hpp>
+#include <godot_cpp/classes/animatable_body3d.hpp>
+#include <godot_cpp/classes/window.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -37,6 +41,10 @@ static const char *S_STEP_MODE = "physics/mujoco/step_mode";
 static const char *S_ARENA = "physics/mujoco/arena_size";
 static const char *S_IMPORT_XML = "physics/mujoco/import_xml";
 static const char *S_PACKAGE_ROOTS = "physics/mujoco/package_roots";
+static const char *S_SHARE = "physics/mujoco/share_static_geometry";
+static const char *S_SHARE_LAYERS = "physics/mujoco/share_layers";
+static const char *S_SHARE_RADIUS = "physics/mujoco/share_radius";
+static const char *S_PROXIES = "physics/mujoco/proxies";
 
 static void add_setting(const String &p_name, const Variant &p_default, Variant::Type p_type,
 		PropertyHint p_hint = PROPERTY_HINT_NONE, const String &p_hint_string = "") {
@@ -65,6 +73,10 @@ void WorldSettings::register_project_settings() {
 	add_setting(S_ARENA, 0, Variant::INT, PROPERTY_HINT_RANGE, "0,1073741824,1,or_greater,suffix:B");
 	add_setting(S_IMPORT_XML, false, Variant::BOOL);
 	add_setting(S_PACKAGE_ROOTS, PackedStringArray(), Variant::PACKED_STRING_ARRAY);
+	add_setting(S_SHARE, true, Variant::BOOL);
+	add_setting(S_SHARE_LAYERS, 1, Variant::INT, PROPERTY_HINT_LAYERS_3D_PHYSICS);
+	add_setting(S_SHARE_RADIUS, 0.0, Variant::FLOAT, PROPERTY_HINT_RANGE, "0,1000,0.01,or_greater,suffix:m");
+	add_setting(S_PROXIES, true, Variant::BOOL);
 }
 
 WorldSettings WorldSettings::from_project_settings() {
@@ -79,6 +91,10 @@ WorldSettings WorldSettings::from_project_settings() {
 	s.impratio = ps->get_setting(S_IMPRATIO, 1.0);
 	s.step_mode = ps->get_setting(S_STEP_MODE, 0);
 	s.arena_size = ps->get_setting(S_ARENA, 0);
+	s.share_static_geometry = ps->get_setting(S_SHARE, true);
+	s.share_layers = ps->get_setting(S_SHARE_LAYERS, 1);
+	s.share_radius = ps->get_setting(S_SHARE_RADIUS, 0.0);
+	s.proxies = ps->get_setting(S_PROXIES, true);
 	double g = ps->get_setting("physics/3d/default_gravity", 9.8);
 	Vector3 gv = ps->get_setting("physics/3d/default_gravity_vector", Vector3(0, -1, 0));
 	s.gravity = gv * g;
@@ -144,6 +160,7 @@ MujocoWorldState::~MujocoWorldState() {
 }
 
 void MujocoWorldState::_free_compiled() {
+	_free_proxies();
 	if (d) {
 		mj_deleteData(d);
 		d = nullptr;
@@ -764,6 +781,46 @@ void MujocoWorldState::_compile() {
 		}
 	}
 
+	// Shared static geometry (SPEC §6.4): fixed geoms on the world body.
+	static_watched.clear();
+	std::vector<std::pair<String, ObjectID>> static_geoms;
+	if (settings.share_static_geometry && !bindings.empty()) {
+		SceneTree *tree = MujocoServer::get_singleton()->get_tree();
+		Node *scan = nullptr;
+		if (tree) {
+			scan = editor ? tree->get_edited_scene_root() : (Node *)tree->get_root();
+		}
+		StaticShareSettings ss;
+		ss.layers = (uint32_t)settings.share_layers;
+		ss.radius = settings.share_radius;
+		for (const InstanceBinding &b : bindings) {
+			if (b.parent < 0) {
+				ss.centers.push_back(Vector3(b.frame.pos[0], b.frame.pos[1], b.frame.pos[2]));
+			}
+		}
+		if (ss.radius > 0) {
+			// share_radius is measured from instance origins, grown by each model's extent.
+			double extent = 0;
+			for (const InstanceBinding &b : bindings) {
+				extent = MAX(extent, (double)b.ref->stat.extent);
+			}
+			ss.radius += extent;
+		}
+		StaticShareResult res;
+		share_static_geometry(root, scan, world_id, ss, res);
+		static_watched = res.watched;
+		static_geoms = res.geoms;
+		for (const String &w : res.warnings) {
+			if (!warned_options.has("static:" + w)) { // once per message, not on every recompile
+				warned_options["static:" + w] = true;
+				UtilityFunctions::push_warning("MuJoCo shared static geometry: " + w);
+			}
+		}
+		for (ObjectID id : res.shapes) {
+			MujocoServer::get_singleton()->watch_shape(Object::cast_to<Resource>(ObjectDB::get_instance(id)));
+		}
+	}
+
 	if (settings.arena_size > 0) {
 		root->memory = settings.arena_size;
 	} else if (memory_set) {
@@ -802,6 +859,14 @@ void MujocoWorldState::_compile() {
 	_update_gravity();
 	body_owner.assign(m->nbody, -1);
 	geom_owner.assign(m->ngeom, -1);
+	geom_static.assign(m->ngeom, ObjectID());
+	for (const std::pair<String, ObjectID> &sg : static_geoms) {
+		int g = mj_name2id(m, mjOBJ_GEOM, sg.first.utf8().get_data());
+		if (g >= 0) {
+			geom_static[g] = sg.second;
+		}
+	}
+	static_geom_count = (int)static_geoms.size();
 
 	for (size_t bi = 0; bi < bindings.size(); bi++) {
 		InstanceBinding &b = bindings[bi];
@@ -934,6 +999,9 @@ void MujocoWorldState::_compile() {
 		if (InstanceBinding *b = binding_for(node)) {
 			node->_mj_compiled(b);
 		}
+	}
+	if (!editor && settings.proxies) {
+		_create_proxies();
 	}
 	write_back();
 	_emit_compiled(true, last_error);
@@ -1152,6 +1220,7 @@ void MujocoWorldState::forward() {
 }
 
 void MujocoWorldState::physics_tick(double p_delta) {
+	poll_static();
 	if (!ensure_compiled()) {
 		return;
 	}
@@ -1227,6 +1296,149 @@ void MujocoWorldState::_advance(int p_substeps) {
 	}
 }
 
+void MujocoWorldState::poll_static() {
+	// Godot has no transform-changed signal for nodes we don't own; comparing the few shared
+	// bodies' transforms and layers each tick is cheap (DECISIONS.md D30).
+	if (dirty || !settings.share_static_geometry) {
+		return;
+	}
+	for (const StaticWatch &w : static_watched) {
+		if (static_watch_changed(w)) {
+			mark_dirty("shared static body changed");
+			return;
+		}
+	}
+}
+
+// Proxies (SPEC §7.2): one kinematic body per MuJoCo body with collision geoms, in the World3D's
+// physics space, moved through PhysicsServer3D (never through nodes).
+void MujocoWorldState::_create_proxies() {
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	World3D *w = Object::cast_to<World3D>(ObjectDB::get_instance(ObjectID(world_id)));
+	if (!ps || !w || !m) {
+		return;
+	}
+	RID space = w->get_space();
+	const Basis y_to_z = Basis(Vector3(1, 0, 0), Math::PI / 2.0);
+	for (InstanceBinding &b : bindings) {
+		if (!b.node) {
+			continue;
+		}
+		for (int64_t rb = 1; rb < b.ref->nbody; rb++) {
+			int wb = b.body[rb];
+			if (wb <= 0) {
+				continue;
+			}
+			Proxy p;
+			uint32_t layer = 0, mask = 0;
+			for (int g = m->body_geomadr[wb]; g >= 0 && g < m->body_geomadr[wb] + m->body_geomnum[wb]; g++) {
+				if (m->geom_contype[g] == 0 && m->geom_conaffinity[g] == 0) {
+					continue;
+				}
+				const mjtNum *sz = m->geom_size + 3 * g;
+				Transform3D local = xform_from_quat(m->geom_pos + 3 * g, m->geom_quat + 4 * g);
+				RID shape;
+				switch (m->geom_type[g]) {
+					case mjGEOM_BOX:
+						shape = ps->box_shape_create();
+						ps->shape_set_data(shape, Vector3(sz[0], sz[1], sz[2]));
+						break;
+					case mjGEOM_SPHERE:
+						shape = ps->sphere_shape_create();
+						ps->shape_set_data(shape, sz[0]);
+						break;
+					case mjGEOM_CAPSULE: {
+						shape = ps->capsule_shape_create();
+						Dictionary dd;
+						dd["radius"] = sz[0];
+						dd["height"] = 2 * (sz[1] + sz[0]); // Godot's height includes the caps
+						ps->shape_set_data(shape, dd);
+						local.basis = local.basis * y_to_z;
+					} break;
+					case mjGEOM_CYLINDER: {
+						shape = ps->cylinder_shape_create();
+						Dictionary dd;
+						dd["radius"] = sz[0];
+						dd["height"] = 2 * sz[1];
+						ps->shape_set_data(shape, dd);
+						local.basis = local.basis * y_to_z;
+					} break;
+					case mjGEOM_ELLIPSOID: {
+						PackedVector3Array pts;
+						for (int i = 0; i <= 8; i++) {
+							double th = Math::PI * i / 8.0;
+							for (int j = 0; j < 16; j++) {
+								double ph = 2 * Math::PI * j / 16.0;
+								pts.push_back(Vector3(sz[0] * sin(th) * cos(ph), sz[1] * sin(th) * sin(ph), sz[2] * cos(th)));
+							}
+						}
+						shape = ps->convex_polygon_shape_create();
+						ps->shape_set_data(shape, pts);
+					} break;
+					case mjGEOM_MESH: {
+						int mid = m->geom_dataid[g];
+						if (mid < 0) {
+							continue;
+						}
+						PackedVector3Array pts;
+						const float *v = m->mesh_vert + 3 * m->mesh_vertadr[mid];
+						for (int i = 0; i < m->mesh_vertnum[mid]; i++) {
+							pts.push_back(Vector3(v[3 * i], v[3 * i + 1], v[3 * i + 2]));
+						}
+						shape = ps->convex_polygon_shape_create();
+						ps->shape_set_data(shape, pts);
+					} break;
+					default:
+						continue; // planes and height fields only occur in shared geometry
+				}
+				if (!p.body.is_valid()) {
+					p.body = ps->body_create();
+					ps->body_set_mode(p.body, PhysicsServer3D::BODY_MODE_KINEMATIC);
+					ps->body_set_space(p.body, space);
+				}
+				ps->body_add_shape(p.body, shape, local);
+				p.shapes.push_back(shape);
+				layer |= (uint32_t)m->geom_contype[g];
+				mask |= (uint32_t)m->geom_conaffinity[g];
+			}
+			if (!p.body.is_valid()) {
+				continue;
+			}
+			ps->body_set_collision_layer(p.body, layer);
+			ps->body_set_collision_mask(p.body, mask);
+			p.world_body = wb;
+			// Queries report the body's handle as the collider (SPEC §7.2).
+			p.handle = b.node->body(String::utf8(mj_id2name(b.ref, mjOBJ_BODY, (int)rb)));
+			ps->body_attach_object_instance_id(p.body, p.handle->get_instance_id());
+			ps->body_set_state(p.body, PhysicsServer3D::BODY_STATE_TRANSFORM, xform_from_mat(d->xpos + 3 * wb, d->xmat + 9 * wb));
+			proxies.push_back(p);
+		}
+	}
+}
+
+void MujocoWorldState::_free_proxies() {
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	if (ps) {
+		for (Proxy &p : proxies) {
+			ps->free_rid(p.body);
+			for (RID &sh : p.shapes) {
+				ps->free_rid(sh);
+			}
+		}
+	}
+	proxies.clear();
+}
+
+void MujocoWorldState::_update_proxies() {
+	if (proxies.empty() || !d) {
+		return;
+	}
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	for (Proxy &p : proxies) {
+		ps->body_set_state(p.body, PhysicsServer3D::BODY_STATE_TRANSFORM, xform_from_mat(d->xpos + 3 * p.world_body, d->xmat + 9 * p.world_body));
+	}
+}
+
 void MujocoWorldState::_update_contacts() {
 	if (monitored.is_empty()) {
 		return;
@@ -1238,6 +1450,7 @@ void MujocoWorldState::_update_contacts() {
 }
 
 void MujocoWorldState::editor_process() {
+	poll_static();
 	if (dirty) {
 		uint64_t now = Time::get_singleton()->get_ticks_usec();
 		if (now - dirty_since_usec < 250000) {
@@ -1265,6 +1478,7 @@ void MujocoWorldState::write_back() {
 			b.node->_mj_write_back(b);
 		}
 	}
+	_update_proxies();
 }
 
 Error MujocoWorldState::save_mjcf(const String &p_path) {
@@ -1375,6 +1589,9 @@ Dictionary MujocoWorldState::get_stats() const {
 	s["gravity"] = m ? vec_from_mj(m->opt.gravity) : settings.gravity;
 	s["instances"] = (int64_t)bindings.size();
 	s["controllers"] = (int64_t)controllers.size();
+	s["shared_static_geoms"] = static_geom_count;
+	s["shared_static_bodies"] = (int64_t)static_watched.size();
+	s["proxies"] = (int64_t)proxies.size();
 	s["last_error"] = last_error;
 	return s;
 }
@@ -1415,6 +1632,38 @@ void MujocoServer::connect_tree(SceneTree *p_tree) {
 	// steps after the scene's physics callbacks (SPEC §7.1).
 	tree->connect("physics_frame", callable_mp(this, &MujocoServer::_on_physics_frame));
 	tree->connect("process_frame", callable_mp(this, &MujocoServer::_on_process_frame));
+	// Shared static geometry follows bodies and shapes entering and leaving the tree (SPEC §6.4).
+	tree->connect("node_added", callable_mp(this, &MujocoServer::_on_node_changed));
+	tree->connect("node_removed", callable_mp(this, &MujocoServer::_on_node_changed));
+}
+
+void MujocoServer::_on_node_changed(Node *p_node) {
+	bool relevant = false;
+	if (Object::cast_to<StaticBody3D>(p_node) && !Object::cast_to<AnimatableBody3D>(p_node)) {
+		relevant = true;
+	} else if (Object::cast_to<CollisionShape3D>(p_node)) {
+		Node *parent = p_node->get_parent();
+		relevant = parent && Object::cast_to<StaticBody3D>(parent) && !Object::cast_to<AnimatableBody3D>(parent);
+	}
+	if (relevant) {
+		_on_static_shape_changed();
+	}
+}
+
+void MujocoServer::_on_static_shape_changed() {
+	for (KeyValue<uint64_t, MujocoWorldState *> &kv : worlds) {
+		kv.value->static_scene_changed();
+	}
+}
+
+void MujocoServer::watch_shape(const Ref<Resource> &p_shape) {
+	if (p_shape.is_null()) {
+		return;
+	}
+	Callable cb = callable_mp(this, &MujocoServer::_on_static_shape_changed);
+	if (!p_shape->is_connected("changed", cb)) {
+		p_shape->connect("changed", cb);
+	}
 }
 
 MujocoWorldState *MujocoServer::get_world(uint64_t p_world, bool p_create) {

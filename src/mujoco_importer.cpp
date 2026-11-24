@@ -1,6 +1,9 @@
 #include "mujoco_importer.h"
 
 #include "mj_util.h"
+#include "mujoco_decomposition.h"
+
+#include <godot_cpp/classes/editor_selection.hpp>
 
 #include <godot_cpp/classes/editor_interface.hpp>
 #include <godot_cpp/classes/file_access.hpp>
@@ -571,15 +574,32 @@ PackedStringArray MujocoURDFImportPlugin::_get_recognized_extensions() const {
 	return e;
 }
 
+// SPEC §9.2: replaces the concave collision shapes under the selected nodes with convex pieces,
+// cached in the scene as resources.
+void MujocoEditorPlugin::_decompose_selection() {
+	EditorInterface *ei = EditorInterface::get_singleton();
+	TypedArray<Node> selected = ei->get_selection()->get_selected_nodes();
+	int replaced = 0;
+	for (int i = 0; i < selected.size(); i++) {
+		replaced += MujocoConvexDecomposition::decompose_tree(Object::cast_to<Node>(selected[i]), Ref<MeshConvexDecompositionSettings>());
+	}
+	if (replaced > 0) {
+		ei->mark_scene_as_unsaved();
+	}
+	UtilityFunctions::print(vformat("MuJoCo: decomposed %d concave collision shape(s) into convex pieces.", replaced));
+}
+
 void MujocoEditorPlugin::_notification(int p_what) {
 	if (p_what == NOTIFICATION_ENTER_TREE) {
 		mjcf_importer.instantiate();
 		urdf_importer.instantiate();
 		add_import_plugin(mjcf_importer);
 		add_import_plugin(urdf_importer);
+		add_tool_menu_item("MuJoCo: Decompose Concave Collision Shapes", callable_mp(this, &MujocoEditorPlugin::_decompose_selection));
 	} else if (p_what == NOTIFICATION_EXIT_TREE) {
 		remove_import_plugin(mjcf_importer);
 		remove_import_plugin(urdf_importer);
+		remove_tool_menu_item("MuJoCo: Decompose Concave Collision Shapes");
 		mjcf_importer.unref();
 		urdf_importer.unref();
 	}

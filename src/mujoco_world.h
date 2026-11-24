@@ -77,6 +77,14 @@ public:
 	bool get_paused() const { return values.paused; }
 	void set_arena_size(int64_t p_v);
 	int64_t get_arena_size() const { return values.arena_size; }
+	void set_share_static_geometry(bool p_v);
+	bool get_share_static_geometry() const { return values.share_static_geometry; }
+	void set_share_layers(int64_t p_v);
+	int64_t get_share_layers() const { return values.share_layers; }
+	void set_share_radius(double p_v);
+	double get_share_radius() const { return values.share_radius; }
+	void set_proxies(bool p_v);
+	bool get_proxies() const { return values.proxies; }
 	void set_options_source(const NodePath &p_path);
 	NodePath get_options_source() const { return options_source; }
 

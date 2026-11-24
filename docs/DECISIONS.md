@@ -272,3 +272,50 @@ that instance's `body("world")` handle.
   control range when limited. Revert goes back to the keyframe value, or `qpos0` and 0.
 - **Animation:** AnimationPlayer tracks on `control/` drive a robot through its actuators. Tracks on `pose/`
   place it kinematically.
+
+## M3 (shared geometry and proxies)
+
+### D30. Detecting changes to shared static geometry (§6.4)
+The spec planned transform change notifications on shared bodies, so that nothing is polled. Godot only
+delivers those notifications to the node itself, and the addon doesn't own the user's `StaticBody3D`s.
+The world therefore uses:
+- SceneTree `node_added` / `node_removed` for bodies and collision shapes entering and leaving;
+- `Shape3D.changed` for edited shape resources;
+- a per-tick comparison of each shared body's global transform, layers and shape count.
+
+The comparison is a few operations per shared body (also in the editor, debounced). Each warning about a
+shape that can't be shared (concave, non-uniformly scaled sphere, ...) is logged once.
+
+### D31. Convex decomposition (§9.2)
+Godot's V-HACD is reached through `MeshInstance3D.create_multiple_convex_collisions()` on a temporary mesh
+built from the concave shape's faces. Godot's default `MeshConvexDecompositionSettings` allow one hull with
+concavity 1.0, which returns a single convex hull rather than a decomposition. Without explicit settings, the
+helper uses up to 32 hulls, concavity 0.001 and resolution 100000. The L-shaped test level splits into 2 pieces.
+The hulls come out about 2.6 cm bloated on that level, as §9.2 warns for thin parts.
+The editor tool (Project → Tools → "MuJoCo: Decompose Concave Collision Shapes") acts on the selected nodes and
+marks the scene unsaved, but has no undo yet. The import post-processor is moved to M6.
+
+### D32. Proxies (§7.2)
+- Proxies are server bodies (`BODY_MODE_KINEMATIC`) created after each compile at runtime (not in the editor) and
+  moved in write-back with `body_set_state(BODY_STATE_TRANSFORM)`. Godot Physics and Jolt both derive the
+  kinematic velocity from that.
+- Shape mapping: box, sphere, capsule and cylinder (rotated from MuJoCo's z axis to Godot's y axis) map directly;
+  meshes become convex polygon shapes from their vertices; ellipsoids become convex hulls of 144 surface points.
+- Godot's collision layer and mask are per body, so a proxy uses the union of its geoms' `contype` and `conaffinity`.
+- The collider object is the body's cached handle, which the proxy keeps alive. The spec's `.model` on the
+  query result is `MujocoHandle.instance` (the `MujocoModel3D`), because "model" already names the `MujocoModel`
+  resource.
+- The ball test passes identically with Godot's separate physics thread on and off. Every update goes through
+  `PhysicsServer3D`, as §7.2 requires.
+
+### D33. Shape mapping details (§6.4)
+- Height maps: MuJoCo normalizes elevations to [0, 1] and scales them by `size[2]`, so the geom sits at the lowest
+  height, with `size[2]` = (max - min) × scale. The geom frame is (x, -z, y) of Godot's, and rows are flipped so
+  MuJoCo's row 0 (at -y) is Godot's last row (+z).
+- World boundaries become infinite planes with z along the plane normal.
+- Non-uniformly scaled boxes are shared as convex meshes of their corners. Non-uniformly scaled spheres, capsules
+  and cylinders are skipped with a warning.
+- Shared geoms take friction from `physics_material_override`, layers from the body, and go to geom group 5.
+- `AnimatableBody3D` derives from `StaticBody3D` but moves, so it isn't shared; it is mirrored in M4.
+- `share_radius` is measured from instance origins, grown by the largest model extent. Height maps and world
+  boundaries are always shared.
