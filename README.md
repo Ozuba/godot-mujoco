@@ -87,7 +87,8 @@ $GODOT --headless --path . --fixed-fps 60 res://main.tscn -- --test=pendulum
   drops them into a Godot bin (adopted while held); Godot balls rain on a Go2 holding its stance (proxies and
   mirrors); a Godot turnstile sweeps MuJoCo crates around a Godot pen. Left click throws balls, right drag orbits,
   the wheel zooms, 1/2/3/0 pick a view, F1 toggles debug draw (collision geoms, contacts, forces, adopted bodies),
-  P pauses. Run it with `$GODOT --path demo res://interaction.tscn`.
+  P pauses. Run it with `$GODOT --path demo res://interaction.tscn`. The stations are nodes in the scene
+  (`PickAndPlace`, `BallRain`, `TurnstilePen`), editable in the editor.
 - **`main.tscn`**: the Panda waves, the Go2 stands under a PD controller, and a Collada URDF arm swings.
 
 ## Using it

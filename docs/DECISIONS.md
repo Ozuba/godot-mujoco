@@ -541,3 +541,7 @@ Godot `AnimatableBody3D` turnstile sweeps 15 MuJoCo crates around a Godot pen; c
 - **Released boxes keep the arm's momentum**, so the arm stops before opening, and the bin is placed under the hand at
   the first drop (one background recompile).
 - `-- --smoke=<json>` checks every interaction headless; the test runner runs it (threaded stepping on).
+- **The stations are nodes in the scene** (`PickAndPlace`, `BallRain`, `TurnstilePen`, each moving as a unit), so the
+  editor shows and compiles them and they can be rearranged or edited; the crates are an imported model
+  (`demo/models/crates/crates.mjcf`). The pedestal and bin positions are the measured ones relative to the Panda;
+  the script only drives the robots, spawns boxes and balls, and handles input.

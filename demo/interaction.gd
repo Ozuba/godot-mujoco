@@ -1,4 +1,5 @@
-# Interaction demo: MuJoCo robots and Godot physics in one scene.
+# Interaction demo: MuJoCo robots and Godot physics in one scene. The stations are nodes in
+# interaction.tscn (move or edit them in the editor); this script drives them.
 #  - Pick and place: the Panda grasps Godot rigid boxes (adopted by MuJoCo while it holds them) and
 #    drops them into a Godot bin, where Godot physics takes them back.
 #  - Ball rain: Godot balls hit a standing Go2. They bounce off its proxies; the Go2 feels them
@@ -11,34 +12,25 @@
 # camera, `--debug` starts with debug draw.
 extends Node3D
 
-const CRATES := """
-<mujoco model="crates">
-  <worldbody>
-%s
-  </worldbody>
-</mujoco>
-"""
-const PEN_CENTER := Vector3(-3.2, 0, 0)
-const GO2_POS := Vector3(3.2, 0, 0)
 const DEBUG_FLAGS := 2 | 4 | 8 | 128 # collision geoms, contacts, contact forces, adopted bodies
 
 @onready var world: MujocoWorld = $MujocoWorld
 @onready var cam: Camera3D = $Camera3D
 @onready var hud: Label = $HUD
+@onready var panda: MujocoModel3D = $PickAndPlace/Panda
+@onready var bin: Node3D = $PickAndPlace/Bin
+@onready var go2: MujocoModel3D = $BallRain/Go2
+@onready var crates: MujocoModel3D = $TurnstilePen/Crates
+@onready var turnstile: AnimatableBody3D = $TurnstilePen/Turnstile
 
-var panda: MujocoModel3D
-var go2: MujocoModel3D
-var crates: MujocoModel3D
-var turnstile: AnimatableBody3D
 var panda_home: PackedFloat64Array
 var go2_home: PackedFloat64Array
 
 # Pick and place state.
-var phase := "wait_pedestal"
+var phase := "start"
 var phase_tick := 0
 var grasp_center := Vector3()
 var box: RigidBody3D
-var rec0 := 0
 var cycles := 0
 var boxes: Array[RigidBody3D] = []
 var balls: Array[RigidBody3D] = []
@@ -71,14 +63,9 @@ func _ready() -> void:
 		seed(7) # repeatable ball rain for the check
 	world.body_adopted.connect(func(_b): stats["adoptions"] += 1)
 	world.body_released.connect(func(_b): stats["releases"] += 1)
-	_build_floor()
-	_build_pick_and_place()
-	_build_ball_rain()
-	_build_turnstile()
+	panda_home = panda.get_ctrl()
+	go2_home = go2.get_qpos()
 	_update_camera()
-
-# ---------------------------------------------------------------------------------------------
-# Scene construction
 
 func _mat(c: Color, rough := 0.8) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
@@ -86,103 +73,8 @@ func _mat(c: Color, rough := 0.8) -> StandardMaterial3D:
 	m.roughness = rough
 	return m
 
-# A Godot static box with a mesh: shared into MuJoCo as fixed geometry.
-func _static_box(parent: Node, size: Vector3, pos: Vector3, color: Color, rot := 0.0) -> StaticBody3D:
-	var b := StaticBody3D.new()
-	var cs := CollisionShape3D.new()
-	var shape := BoxShape3D.new()
-	shape.size = size
-	cs.shape = shape
-	b.add_child(cs)
-	var mi := MeshInstance3D.new()
-	var mesh := BoxMesh.new()
-	mesh.size = size
-	mi.mesh = mesh
-	mi.material_override = _mat(color)
-	b.add_child(mi)
-	b.position = pos
-	b.rotation.y = rot
-	parent.add_child(b)
-	return b
-
-func _build_floor() -> void:
-	var f := _static_box(self, Vector3(14, 0.2, 8), Vector3(0, -0.1, 0), Color(0.42, 0.45, 0.5))
-	f.name = "Floor"
-
-func _build_pick_and_place() -> void:
-	panda = MujocoModel3D.new()
-	panda.name = "Panda"
-	panda.model = load("res://models/menagerie/franka_emika_panda/panda.mjcf")
-	panda.keyframe = "home"
-	panda.interaction_radius = 0.05 # Godot bodies this close to the arm are adopted (SPEC 7.4)
-	# Menagerie's gripper squeezes a 3 cm box with only 1.5 N; a per-instance override makes it 10x
-	# stiffer (same 0-255 -> 0-4 cm mapping, 15 N on the box) so it holds through the swing.
-	panda.overrides = {
-		"actuator/actuator8/gainprm": PackedFloat64Array([0.1568627451, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
-		"actuator/actuator8/biasprm": PackedFloat64Array([0, -1000, -10, 0, 0, 0, 0, 0, 0, 0]),
-	}
-	add_child(panda)
-	panda_home = panda.get_ctrl()
-
-func _build_ball_rain() -> void:
-	go2 = MujocoModel3D.new()
-	go2.name = "Go2"
-	go2.model = load("res://models/menagerie/unitree_go2/go2.mjcf")
-	go2.keyframe = "home"
-	go2.position = GO2_POS
-	add_child(go2)
-	go2_home = go2.get_qpos()
-
-func _build_turnstile() -> void:
-	var pen := Node3D.new()
-	pen.name = "Pen"
-	pen.position = PEN_CENTER
-	add_child(pen)
-	var wall := Color(0.65, 0.5, 0.35)
-	for s in [-1, 1]:
-		_static_box(pen, Vector3(2.6, 0.25, 0.1), Vector3(0, 0.125, 1.25 * s), wall)
-		_static_box(pen, Vector3(0.1, 0.25, 2.6), Vector3(1.25 * s, 0.125, 0), wall)
-	# MuJoCo crates: free bodies in one model, colliding with each other, the pen and the sweeper.
-	var bodies := ""
-	var colors := ["0.85 0.3 0.25 1", "0.25 0.6 0.85 1", "0.3 0.75 0.35 1", "0.9 0.75 0.2 1", "0.6 0.4 0.8 1"]
-	var i := 0
-	for ring in [[0.55, 6], [0.95, 9]]:
-		for k in ring[1]:
-			var a: float = TAU * k / ring[1] + ring[0]
-			var p: Vector2 = Vector2(cos(a), sin(a)) * ring[0]
-			var s := 0.06 + 0.02 * (i % 3)
-			bodies += '    <body name="crate%d" pos="%f %f %f"><freejoint/><geom type="box" size="%f %f %f" rgba="%s" mass="0.4" friction="0.6"/></body>\n' % [
-				i, p.x, p.y, s + 0.001, s, s, s, colors[i % colors.size()]]
-			i += 1
-	crates = MujocoModel3D.new()
-	crates.name = "Crates"
-	crates.model = MujocoModel.from_string(CRATES % bodies)
-	crates.position = PEN_CENTER
-	add_child(crates)
-	# The sweeper: a Godot kinematic body MuJoCo sees as a mirror.
-	turnstile = AnimatableBody3D.new()
-	turnstile.name = "Turnstile"
-	var cs := CollisionShape3D.new()
-	var shape := BoxShape3D.new()
-	shape.size = Vector3(2.2, 0.16, 0.06)
-	cs.shape = shape
-	turnstile.add_child(cs)
-	var mi := MeshInstance3D.new()
-	var mesh := BoxMesh.new()
-	mesh.size = shape.size
-	mi.mesh = mesh
-	mi.material_override = _mat(Color(0.2, 0.2, 0.22), 0.4)
-	turnstile.add_child(mi)
-	var hub := MeshInstance3D.new()
-	var cyl := CylinderMesh.new()
-	cyl.top_radius = 0.06
-	cyl.bottom_radius = 0.06
-	cyl.height = 0.4
-	hub.mesh = cyl
-	hub.material_override = mi.material_override
-	turnstile.add_child(hub)
-	turnstile.position = PEN_CENTER + Vector3(0, 0.1, 0)
-	add_child(turnstile)
+# ---------------------------------------------------------------------------------------------
+# Spawned Godot bodies
 
 func _spawn_box(pos: Vector3) -> RigidBody3D:
 	var b := RigidBody3D.new()
@@ -243,8 +135,8 @@ func _physics_process(_delta: float) -> void:
 	if tick % 75 == 0:
 		# A ball lobbed at the Go2 from a random side.
 		var a := randf() * TAU
-		var from := GO2_POS + Vector3(cos(a) * 1.6, 1.0, sin(a) * 1.6)
-		var to := GO2_POS + Vector3(0, 0.3, 0)
+		var from := go2_pos() + Vector3(cos(a) * 1.6, 1.0, sin(a) * 1.6)
+		var to := go2_pos() + Vector3(0, 0.3, 0)
 		var dir := (to - from)
 		_spawn_ball(from, dir.normalized() * 3.2 + Vector3(0, 1.2, 0), Color(0.95, 0.75, 0.1), 0.06, 0.12)
 	if tick == 2:
@@ -263,6 +155,12 @@ func _physics_process(_delta: float) -> void:
 	if smoke_out != "" and tick == 2400:
 		_write_smoke()
 
+func pen_center() -> Vector3:
+	return $TurnstilePen.global_position
+
+func go2_pos() -> Vector3:
+	return $BallRain.global_position
+
 func _set_panda(changes: Dictionary) -> void:
 	var u := panda_home.duplicate()
 	for k in changes:
@@ -274,16 +172,13 @@ func _set_panda(changes: Dictionary) -> void:
 func _pick_and_place() -> void:
 	phase_tick += 1
 	match phase:
-		"wait_pedestal":
+		"start":
 			if tick == 20:
+				# Between the open fingertips in the home pose, just above the pedestal.
 				var lf: Transform3D = panda.body("left_finger").global_transform
 				var rf: Transform3D = panda.body("right_finger").global_transform
 				var approach: Vector3 = panda.body("hand").global_transform.basis.z.normalized()
 				grasp_center = (lf.origin + rf.origin) * 0.5 + approach * 0.045
-				var h := grasp_center.y - 0.015
-				_static_box(self, Vector3(0.1, h, 0.1), Vector3(grasp_center.x, h * 0.5, grasp_center.z), Color(0.3, 0.32, 0.36))
-				rec0 = world.get_stats()["recompiles"]
-			elif tick > 20 and int(world.get_stats()["recompiles"]) > rec0 and not world.get_stats()["compiling"]:
 				_next("spawn")
 		"spawn":
 			_set_panda({7: 255.0})
@@ -305,14 +200,6 @@ func _pick_and_place() -> void:
 			_set_panda({7: 0.0, 1: panda_home[1] - 0.45, 0: panda_home[0] + 1.2 * minf(1.0, phase_tick / 60.0)})
 			# Hold until the arm is still, so the box drops straight down.
 			if phase_tick >= 120 and panda.body("hand").linear_velocity.length() < 0.01:
-				if get_node_or_null("Bin") == null:
-					_build_bin() # first cycle: under the hand (one background recompile)
-					_next("wait_bin")
-				else:
-					_next("drop")
-		"wait_bin":
-			_set_panda({7: 0.0, 1: panda_home[1] - 0.45, 0: panda_home[0] + 1.2})
-			if int(world.get_stats()["recompiles"]) > rec0 and not world.get_stats()["compiling"]:
 				_next("drop")
 		"drop":
 			_set_panda({7: 255.0, 1: panda_home[1] - 0.45, 0: panda_home[0] + 1.2})
@@ -324,22 +211,6 @@ func _pick_and_place() -> void:
 			if phase_tick == 150:
 				cycles += 1
 				_next("spawn")
-
-# A Godot bin (shared static walls) centred under the closed fingertips.
-func _build_bin() -> void:
-	var lf: Transform3D = panda.body("left_finger").global_transform
-	var rf: Transform3D = panda.body("right_finger").global_transform
-	var tip := (lf.origin + rf.origin) * 0.5
-	var bin := Node3D.new()
-	bin.name = "Bin"
-	bin.position = Vector3(tip.x, 0, tip.z)
-	bin.rotation.y = panda.body("link0").global_transform.origin.direction_to(Vector3(tip.x, 0, tip.z)).signed_angle_to(Vector3.FORWARD, Vector3.DOWN)
-	add_child(bin)
-	var wc := Color(0.25, 0.45, 0.7)
-	for s in [-1, 1]:
-		_static_box(bin, Vector3(0.4, 0.1, 0.03), Vector3(0, 0.05, 0.2 * s), wc)
-		_static_box(bin, Vector3(0.03, 0.1, 0.4), Vector3(0.2 * s, 0.05, 0), wc)
-	rec0 = world.get_stats()["recompiles"]
 
 func _next(p: String) -> void:
 	phase = p
@@ -356,7 +227,7 @@ func _go2_stance() -> void:
 
 func _update_stats() -> void:
 	var base: Vector3 = go2.body("base").global_transform.origin
-	stats["go2_max_push"] = maxf(stats["go2_max_push"], Vector2(base.x - GO2_POS.x, base.z - GO2_POS.z).length())
+	stats["go2_max_push"] = maxf(stats["go2_max_push"], Vector2(base.x - go2_pos().x, base.z - go2_pos().z).length())
 	if crate_start.size() == 15:
 		var moved := 0.0
 		for k in 15:
@@ -403,11 +274,11 @@ func _unhandled_input(e: InputEvent) -> void:
 func _view(n: int) -> void:
 	match n:
 		1:
-			_focus(PEN_CENTER, 3.8, 0.0, -0.75)
+			_focus(pen_center(), 3.8, 0.0, -0.75)
 		2:
 			_focus(Vector3(-0.15, 0.35, -0.3), 2.4, -0.7, -0.4)
 		3:
-			_focus(GO2_POS + Vector3(0, 0.2, 0), 2.6, 0.5, -0.4)
+			_focus(go2_pos() + Vector3(0, 0.2, 0), 2.6, 0.5, -0.4)
 		_:
 			_focus(Vector3(-0.2, 0.3, 0), 5.8, 0.0, -0.55)
 
@@ -428,7 +299,6 @@ func _update_camera() -> void:
 
 func _write_smoke() -> void:
 	var in_bin := 0
-	var bin: Node3D = get_node_or_null("Bin")
 	for b in boxes:
 		if is_instance_valid(b) and bin and not b.freeze:
 			var local := bin.global_transform.affine_inverse() * b.global_position
