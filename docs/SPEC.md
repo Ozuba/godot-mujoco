@@ -1,6 +1,6 @@
 # godot_mujoco — MuJoCo as a physics co-solver for Godot
 
-Status: M1–M3 implemented; see `docs/DECISIONS.md` for how each section was implemented.
+Status: M1–M4 implemented; see `docs/DECISIONS.md` for how each section was implemented.
 Revision 5. Revision 2 made models resources wrapping an `mjSpec`, placed by instance nodes (§12 explains why).
 Revision 3 added URDF mesh handling, substep controllers, state save and load, contact signals, fractional substeps, velocity extrapolation for mirrors, kinematic updates through the physics server, and defined editor behaviour.
 Revision 4 settles the open questions (§14.1); most visibly, model files are now imported into self-contained resources, so they work in exported games (§5.1).
@@ -298,7 +298,7 @@ Godot's `collision_layer` / `collision_mask` and MuJoCo's `contype` / `conaffini
 - **Model geoms** keep their MJCF bits (MuJoCo's default 1/1 is Godot's layer 1), unless the instance sets an override.
 - **Shared static geoms** keep their Godot body's layers.
 - **Proxies** use their MuJoCo geoms' bits.
-- **Mirrors** don't collide with shared static geoms or other mirrors, which is Godot's job. No collision bit is reserved for this. MuJoCo never collides geoms of bodies welded together, and both shared static geoms (on the world body) and mocap bodies (jointless children of the world) are welded to the world. So those pairs are skipped by MuJoCo itself, and every user layer stays available. M4 verifies this; if a MuJoCo version behaves differently, the fallback is `exclude` pairs, not a reserved bit.
+- **Mirrors** don't collide with shared static geoms or other mirrors, which is Godot's job. No collision bit is reserved for this. MuJoCo never collides geoms of bodies welded together, and both shared static geoms (on the world body) and mocap bodies (jointless children of the world) are welded to the world. So those pairs are skipped by MuJoCo itself, and every user layer stays available. M4 verifies this (MuJoCo 4.0.1: no such contacts); if a MuJoCo version behaves differently, the fallback is `exclude` pairs, not a reserved bit.
 
 ### 6.4 Shared static geometry
 - **Included:** `StaticBody3D` collision shapes on `share_layers`, within `share_radius` of any MuJoCo body if set, in the same `World3D`.
@@ -360,7 +360,9 @@ The world runs on `SceneTree.physics_frame`, which Godot emits before any node's
 
 ### 7.3 Mirrors (Godot → MuJoCo)
 - **Included:** `AnimatableBody3D`, `CharacterBody3D`, and `RigidBody3D`s that aren't adopted, on `mirror_layers`. Each gets a mocap body with its shapes (§6.4 mapping).
-- **Updates:** the mocap pose is set from the body's physics state every tick.
+- **Updates:** the body's pose and velocities are read from `PhysicsServer3D` once per tick (the end of Godot's previous step) and the mocap pose is set before every substep, extrapolated with those velocities (§7.1 point 4).
+- **Changes:** mirrored bodies entering or leaving the tree, or changing layers or shapes, recompile; their motion never does. Shapes map as in §6.4, relative to the body; height maps and world boundaries are static geometry only.
+- **Contacts** with a mirror report the Godot node as `other` (§5.4). `MujocoWorld.get_contact_pairs()` lists all current contacts by geom and body name, for debugging.
 - **Behaviour in MuJoCo:** mirrors push MuJoCo bodies; MuJoCo doesn't push them back. A robot driving into a door or a Godot crate outside its interaction volume is blocked.
 
 ### 7.4 Interaction volumes
@@ -475,7 +477,7 @@ Building the world (§6) is separate from stepping it. A future headless mode co
 | **M1 Core** (done) | `MujocoModel` with MJCF and URDF importers (including mesh conversion, §5.1.1), `MujocoModel3D`, the per-`World3D` world, `PHYSICS_TICK` stepping with the substep accumulator, visuals, attachments, handles, Project Settings, editor behaviour (§9.3) | A simple pendulum's period is within 0.5% of analytic for small swings. A MuJoCo Menagerie arm and a quadruped load with their visuals, and their joint trajectories under the same controls match MuJoCo's `simulate` within 1e-6 rad over 5 s. A URDF with Collada visual and collision meshes imports and renders. An exported build (`.pck`) loads and runs the same models with no source files present. The tick-order test passes with the separate physics thread off and on. At `Engine.time_scale = 0.5`, simulated time stays exactly half of wall time over 60 s. |
 | **M2 Composition, editing and control** (done) | Nested instances, `overrides` and override properties (compile time and runtime), spec editing from code, `MANUAL` mode, `MujocoWorld` settings (incl. space gravity and pause), `MujocoController`, `save_state` / `load_state`, contact signals | An arm with a gripper composed in Godot behaves like the hand-merged MJCF in `simulate` within tolerance. A runtime damping override takes effect with zero recompiles. The world's `save_mjcf` output reloads in MuJoCo and reproduces the trajectory within 1e-6 rad over 5 s. A `_substep` PD controller runs at 500 Hz and matches the same controller run inside `simulate`. Loading a saved state and replaying the same controls reproduces the trajectory bit for bit. |
 | **M3 Shared geometry and proxies** (done) | Static sharing, shape mapping, collision filtering, proxies, convex decomposition tool | A free-floating MuJoCo box dropped onto shared, decomposed level geometry rests without penetrating more than its margin. A Godot raycast hits a moving arm link and returns its `MujocoBody` handle. A Jolt ball rolled into the arm bounces off it, with the separate physics thread off and on. |
-| **M4 Mirrors** | Mocap mirrors of kinematic and non-adopted rigid Godot bodies | An `AnimatableBody3D` door pushes a free MuJoCo object. A wheeled MuJoCo robot can't drive through a Godot `CharacterBody3D`. MuJoCo reports no contacts between mirrors and shared static geoms, or between two mirrors (§6.3). |
+| **M4 Mirrors** (done) | Mocap mirrors of kinematic and non-adopted rigid Godot bodies | An `AnimatableBody3D` door pushes a free MuJoCo object. A wheeled MuJoCo robot can't drive through a Godot `CharacterBody3D`. MuJoCo reports no contacts between mirrors and shared static geoms, or between two mirrors (§6.3). |
 | **M5 Adoption** | Interaction volumes, pool, handover both ways, adoption policies | The arm grasps a Jolt `RigidBody3D` box inside its volume and lifts it; the released box comes to rest in Godot physics. Momentum is conserved across each handover within 1e-9 relative. No recompiles happen during the test. An `"exact"` convex-mesh tool recompiles once on its first adoption and never again. |
 | **M6 Polish** | Threading, debug draw, inspector plugin, import as editable scene (§14.2 #20), performance targets (§11.1) | Threaded mode behaves identically apart from the documented extra tick of lag. Targets met on the reference machine. |
 

@@ -92,6 +92,12 @@ SETTER(share_static_geometry, bool, share_static_geometry, true)
 SETTER(share_layers, int64_t, share_layers, true)
 SETTER(share_radius, double, share_radius, true)
 SETTER(proxies, bool, proxies, true)
+SETTER(mirror_layers, int64_t, mirror_layers, true)
+
+Array MujocoWorld::get_contact_pairs() const {
+	MujocoWorldState *s = _state();
+	return s ? s->get_contact_pairs() : Array();
+}
 
 void MujocoWorld::set_options_source(const NodePath &p_path) {
 	options_source = p_path;
@@ -180,6 +186,8 @@ void MujocoWorld::_bind_methods() {
 	BIND_PROP(share_layers, INT, PROPERTY_HINT_LAYERS_3D_PHYSICS, "")
 	BIND_PROP(share_radius, FLOAT, PROPERTY_HINT_RANGE, "0,1000,0.01,or_greater,suffix:m")
 	BIND_PROP(proxies, BOOL, PROPERTY_HINT_NONE, "")
+	BIND_PROP(mirror_layers, INT, PROPERTY_HINT_LAYERS_3D_PHYSICS, "")
+	ClassDB::bind_method(D_METHOD("get_contact_pairs"), &MujocoWorld::get_contact_pairs);
 	ClassDB::bind_method(D_METHOD("set_options_source", "path"), &MujocoWorld::set_options_source);
 	ClassDB::bind_method(D_METHOD("get_options_source"), &MujocoWorld::get_options_source);
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "options_source", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "MujocoModel3D"), "set_options_source", "get_options_source");

@@ -4,11 +4,13 @@ MuJoCo as a physics co-solver for Godot 4: robots and mechanisms are MuJoCo mode
 next to Godot's own physics engine. The design is in [docs/SPEC.md](docs/SPEC.md), and decisions taken while
 implementing it are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
-**Status: milestones M1 (core) and M2 (composition, editing and control) are complete.** Models import
+**Status: milestones M1 (core), M2 (composition, editing and control), M3 (shared geometry and proxies) and M4
+(mirrors) are complete.** Models import
 from MJCF and URDF and simulate inside a `World3D`, with visuals, handles and attachments. They compose through the scene
 tree, take per-instance overrides (also as inspector properties), can be built and edited in code, and run
-per-substep controllers. World state can be saved and loaded. Shared geometry, proxies, mirrors and adoption are
-later milestones (SPEC §13).
+per-substep controllers. World state can be saved and loaded. Static Godot geometry is shared into MuJoCo, MuJoCo bodies
+appear in Godot's physics as kinematic proxies (raycasts return their handles; Jolt and Godot Physics bodies bounce off
+them), and moving Godot bodies appear in MuJoCo as mocap mirrors. Adoption (M5) and polish (M6) remain (SPEC §13).
 
 ## Pinned dependencies
 
@@ -62,6 +64,9 @@ $GODOT --headless --path . --fixed-fps 60 res://main.tscn -- --test=pendulum
 | `controller` + `--mode controller` | a GDScript `MujocoController._substep` PD loop runs at 500 Hz and matches the same controller in MuJoCo (`mjcb_control`) |
 | `state` | `save_state` / `load_state`, then replaying the same controls, is bit identical; states from other worlds are rejected |
 | `m2_api` | runtime override (zero recompiles), override properties, model built in code == MJCF, `MANUAL` stepping, `options_source`, space gravity, pause, contact signals |
+| `static_drop`, `m3_api` | a MuJoCo box rests on a decomposed concave level shared from Godot; every shape type maps; moving/adding shared bodies recompiles |
+| `raycast`, `ball_bounce` | Godot raycasts hit the moving arm and return `MujocoBody` handles; a Jolt ball bounces off the arm (separate thread off and on) |
+| `mirror_door`, `mirror_wall`, `mirror_contacts` | an `AnimatableBody3D` door pushes a MuJoCo box; a MuJoCo car is blocked by a `CharacterBody3D`; mirrors never touch shared geometry or each other |
 | `tick_order` | MuJoCo steps before Godot's physics server in the same tick, with the separate physics thread off and on |
 | `time_scale` | at `Engine.time_scale = 0.5`, MuJoCo time is exactly half of physics time over 60 s |
 | editor (`addons/mujoco_editor_test`) | SPEC §9.3 in the real editor: compiles, never steps, read-only handles, debounced recompiles, nothing generated saved |

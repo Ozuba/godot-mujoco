@@ -83,6 +83,9 @@ public:
 	int64_t get_share_layers() const { return values.share_layers; }
 	void set_share_radius(double p_v);
 	double get_share_radius() const { return values.share_radius; }
+	void set_mirror_layers(int64_t p_v);
+	int64_t get_mirror_layers() const { return values.mirror_layers; }
+	Array get_contact_pairs() const;
 	void set_proxies(bool p_v);
 	bool get_proxies() const { return values.proxies; }
 	void set_options_source(const NodePath &p_path);

@@ -319,3 +319,24 @@ marks the scene unsaved, but has no undo yet. The import post-processor is moved
 - `AnimatableBody3D` derives from `StaticBody3D` but moves, so it isn't shared; it is mirrored in M4.
 - `share_radius` is measured from instance origins, grown by the largest model extent. Height maps and world
   boundaries are always shared.
+
+## M4 (mirrors)
+
+### D34. Mirrors (§7.3)
+- Mirrored types are `AnimatableBody3D`, `CharacterBody3D` and `RigidBody3D` on `mirror_layers` (Project Setting
+  `physics/mujoco/mirror_layers`, `MujocoWorld.mirror_layers`, default layer 1). Adopted bodies are excluded from M5 on.
+- Each mirror is a mocap body (a jointless child of the world), with geoms from the body's collision shapes mapped as
+  for shared geometry (D33), relative to the body.
+- Each tick, the world reads `BODY_STATE_TRANSFORM`, `LINEAR_VELOCITY` and `ANGULAR_VELOCITY` from `PhysicsServer3D`,
+  synced in the physics frame, also with the separate thread. Before each substep it sets the mocap pose
+  extrapolated to that substep's start: position + v·t, and orientation rotated by ω·t (world frame).
+- Mirrors don't touch each other or shared static geometry, because MuJoCo skips geom pairs of bodies welded together,
+  and mocap bodies and the world body share weld id 0. Verified in MuJoCo 4.0.1 (`tests/mirror_contacts`), so no
+  collision bit is reserved (§6.3). The same rule means mirrors don't touch geoms on a MuJoCo model's world body (e.g.
+  the floor in a Menagerie scene), which is right, because Godot handles those bodies against Godot's own geometry.
+- Proxies are server bodies without nodes, so the node scan never mirrors them back (§7.2).
+- Mirror contacts are soft: a robot driving into a mirror stops a few centimetres inside it. In the test, 32 N of wheel
+  thrust left the car 2.5 cm inside a `CharacterBody3D`. That is MuJoCo's default `solref`; stiffer contacts are a
+  model or override choice.
+- `MujocoWorld.get_contact_pairs()` (debugging) lists contacts by geom and body names. Shared geoms are named
+  `__static/...` and mirror geoms `__mirror/...`.

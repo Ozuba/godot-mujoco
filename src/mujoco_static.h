@@ -1,5 +1,5 @@
-// Shared static geometry (SPEC §6.4): StaticBody3D collision shapes copied into the MuJoCo world
-// as fixed geoms on the world body.
+// Godot bodies represented in the MuJoCo world: shared static geometry (SPEC §6.4) as fixed geoms
+// on the world body, and mirrors (SPEC §7.3) as mocap bodies following moving Godot bodies.
 #pragma once
 
 #include <mujoco/mujoco.h>
@@ -10,36 +10,55 @@
 
 #include <vector>
 
+namespace godot {
+class CollisionObject3D;
+}
+
 namespace godot_mujoco {
 
 using namespace godot;
 
-// A shared body and what it looked like when the world was compiled, to notice changes.
+// A shared or mirrored body and what it looked like when the world was compiled, to notice changes.
 struct StaticWatch {
 	ObjectID body;
 	Transform3D xform;
 	uint32_t layer = 0;
 	uint32_t mask = 0;
 	int shape_count = 0;
+	bool check_transform = true; // mirrors move every tick; only their layers and shapes matter
 };
 
-struct StaticShareResult {
+// A mirrored Godot body: its mocap body name (resolved to an id after compiling).
+struct MirrorRecord {
+	ObjectID node;
+	RID rid;
+	String body_name;
+	int mocap = -1;
+};
+
+struct GodotShareResult {
 	std::vector<StaticWatch> watched;
-	std::vector<std::pair<String, ObjectID>> geoms; // geom name -> owning StaticBody3D
+	std::vector<std::pair<String, ObjectID>> geoms; // geom name -> owning Godot body
 	std::vector<ObjectID> shapes; // Shape3D resources, to watch their `changed` signal
+	std::vector<MirrorRecord> mirrors;
 	PackedStringArray warnings;
 };
 
-struct StaticShareSettings {
-	uint32_t layers = 1;
-	double radius = 0.0;
+struct GodotShareSettings {
+	bool share_static = true;
+	uint32_t share_layers = 1;
+	double share_radius = 0.0;
 	std::vector<Vector3> centers; // MuJoCo instances, for share_radius
+	uint32_t mirror_layers = 1;
 };
 
-// Adds the shared static geometry of the World3D p_world_id found under p_scan_root to p_spec.
-void share_static_geometry(mjSpec *p_spec, Node *p_scan_root, uint64_t p_world_id, const StaticShareSettings &p_settings, StaticShareResult &r_result);
+// Adds the shared static geometry and mirrors of the World3D p_world_id found under p_scan_root.
+void share_godot_bodies(mjSpec *p_spec, Node *p_scan_root, uint64_t p_world_id, const GodotShareSettings &p_settings, GodotShareResult &r_result);
 
-// True if a watched body changed since it was shared (moved, layers, shapes, freed).
+// True if a watched body changed since it was compiled (moved, layers, shapes, freed).
 bool static_watch_changed(const StaticWatch &p_watch);
+
+// Bodies whose appearance or disappearance changes the MuJoCo world (shared or mirrored types).
+bool is_shareable_type(Node *p_node);
 
 } // namespace godot_mujoco

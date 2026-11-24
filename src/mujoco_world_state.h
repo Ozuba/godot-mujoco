@@ -45,6 +45,7 @@ struct WorldSettings {
 	int64_t share_layers = 1;
 	double share_radius = 0.0;
 	bool proxies = true;
+	int64_t mirror_layers = 1;
 
 	static WorldSettings from_project_settings();
 	static void register_project_settings();
@@ -123,6 +124,18 @@ public:
 	std::vector<ObjectID> geom_static; // world geom id -> StaticBody3D it was shared from
 	int static_geom_count = 0;
 
+	// Mirrors (SPEC §7.3): mocap bodies following moving Godot bodies.
+	struct Mirror {
+		ObjectID node;
+		RID rid;
+		int mocap = -1;
+		mjtNum pos[3] = { 0, 0, 0 };
+		mjtNum quat[4] = { 1, 0, 0, 0 };
+		mjtNum lin[3] = { 0, 0, 0 };
+		mjtNum ang[3] = { 0, 0, 0 };
+	};
+	std::vector<Mirror> mirrors;
+
 	// Proxies (SPEC §7.2): kinematic bodies in Godot's physics server following MuJoCo bodies.
 	struct Proxy {
 		RID body;
@@ -166,11 +179,13 @@ public:
 	PackedByteArray save_state();
 	Error load_state(const PackedByteArray &p_state);
 	Dictionary get_stats() const;
+	Array get_contact_pairs() const;
 	bool is_empty() const { return instances.is_empty() && world_node == nullptr; }
 	void run_controllers();
-	// Marks the world dirty if a shared static body moved or changed (SPEC §6.4).
+	// Marks the world dirty if a shared static body moved or changed (SPEC §6.4), or a mirrored body's
+	// layers or shapes changed.
 	void poll_static();
-	void static_scene_changed() { if (settings.share_static_geometry) { mark_dirty("static geometry changed"); } }
+	void static_scene_changed() { mark_dirty("shared or mirrored Godot bodies changed"); }
 
 private:
 	void _free_compiled();
@@ -188,6 +203,8 @@ private:
 	void _create_proxies();
 	void _free_proxies();
 	void _update_proxies();
+	void _read_mirrors();
+	void _place_mirrors(double p_dt_since_tick);
 };
 
 // Owns every world and connects them to the SceneTree. Registered as an internal class.

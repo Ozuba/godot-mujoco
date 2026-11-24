@@ -208,6 +208,17 @@ def main():
     add("M3 shape mapping and change tracking", r, "%s shared geoms; rests on height map %.3f, plane %.3f, capsule %.3f; move/add recompile once, still: none" % (
         r.get("shared_geoms"), r.get("rests_on_heightmap_peak", 0), r.get("rests_on_world_boundary", 0), r.get("rests_on_capsule", 0)) if "shared_geoms" in r else "")
 
+    # ---- M4 -----------------------------------------------------------------------------
+    r = run_test("mirror_door")
+    add("M4 AnimatableBody3D door pushes MuJoCo box", r, "box pushed %.2f m by %.2f m of door travel, max overlap %.3f m" % (
+        r.get("box_pushed", 0), r.get("door_travel", 0), r.get("max_overlap", 0)) if "box_pushed" in r else "")
+    r = run_test("mirror_wall")
+    add("M4 wheeled robot blocked by CharacterBody3D", r, "drove at %.2f m/s, stopped (%.3f m/s), front gap %.3f m (soft contact), person moved %.3f m" % (
+        r.get("max_speed", 0), r.get("final_speed", 0), r.get("front_gap", 0), r.get("person_moved", 0)) if "max_speed" in r else "")
+    r = run_test("mirror_contacts")
+    add("M4 no mirror-static or mirror-mirror contacts", r, "mirror-static %s, mirror-mirror %s, mirror-MuJoCo %s; ball rests on mirror at %.3f m" % (
+        r.get("mirror_static_contacts"), r.get("mirror_mirror_contacts"), r.get("mirror_mujoco_contacts"), r.get("ball_rests_on_mirror_at", 0)) if "mirrors" in r else "")
+
     out = os.path.join(work, "editor.json")
     code, log = godot(["--headless", "-e", "--path", PROJECT, "--audio-driver", "Dummy", "--", "--editor-test=" + out], timeout=120)
     r = result_line(log) or {"passed": False, "error": "no result (exit %d)" % code}

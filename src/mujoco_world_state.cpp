@@ -45,6 +45,7 @@ static const char *S_SHARE = "physics/mujoco/share_static_geometry";
 static const char *S_SHARE_LAYERS = "physics/mujoco/share_layers";
 static const char *S_SHARE_RADIUS = "physics/mujoco/share_radius";
 static const char *S_PROXIES = "physics/mujoco/proxies";
+static const char *S_MIRROR_LAYERS = "physics/mujoco/mirror_layers";
 
 static void add_setting(const String &p_name, const Variant &p_default, Variant::Type p_type,
 		PropertyHint p_hint = PROPERTY_HINT_NONE, const String &p_hint_string = "") {
@@ -77,6 +78,7 @@ void WorldSettings::register_project_settings() {
 	add_setting(S_SHARE_LAYERS, 1, Variant::INT, PROPERTY_HINT_LAYERS_3D_PHYSICS);
 	add_setting(S_SHARE_RADIUS, 0.0, Variant::FLOAT, PROPERTY_HINT_RANGE, "0,1000,0.01,or_greater,suffix:m");
 	add_setting(S_PROXIES, true, Variant::BOOL);
+	add_setting(S_MIRROR_LAYERS, 1, Variant::INT, PROPERTY_HINT_LAYERS_3D_PHYSICS);
 }
 
 WorldSettings WorldSettings::from_project_settings() {
@@ -95,6 +97,7 @@ WorldSettings WorldSettings::from_project_settings() {
 	s.share_layers = ps->get_setting(S_SHARE_LAYERS, 1);
 	s.share_radius = ps->get_setting(S_SHARE_RADIUS, 0.0);
 	s.proxies = ps->get_setting(S_PROXIES, true);
+	s.mirror_layers = ps->get_setting(S_MIRROR_LAYERS, 1);
 	double g = ps->get_setting("physics/3d/default_gravity", 9.8);
 	Vector3 gv = ps->get_setting("physics/3d/default_gravity_vector", Vector3(0, -1, 0));
 	s.gravity = gv * g;
@@ -781,39 +784,44 @@ void MujocoWorldState::_compile() {
 		}
 	}
 
-	// Shared static geometry (SPEC §6.4): fixed geoms on the world body.
+	// Shared static geometry (SPEC §6.4) as fixed geoms on the world body, and mirrors (SPEC §7.3)
+	// as mocap bodies.
 	static_watched.clear();
 	std::vector<std::pair<String, ObjectID>> static_geoms;
-	if (settings.share_static_geometry && !bindings.empty()) {
+	std::vector<MirrorRecord> mirror_records;
+	if ((settings.share_static_geometry || settings.mirror_layers != 0) && !bindings.empty()) {
 		SceneTree *tree = MujocoServer::get_singleton()->get_tree();
 		Node *scan = nullptr;
 		if (tree) {
 			scan = editor ? tree->get_edited_scene_root() : (Node *)tree->get_root();
 		}
-		StaticShareSettings ss;
-		ss.layers = (uint32_t)settings.share_layers;
-		ss.radius = settings.share_radius;
+		GodotShareSettings ss;
+		ss.share_static = settings.share_static_geometry;
+		ss.share_layers = (uint32_t)settings.share_layers;
+		ss.share_radius = settings.share_radius;
+		ss.mirror_layers = (uint32_t)settings.mirror_layers;
 		for (const InstanceBinding &b : bindings) {
 			if (b.parent < 0) {
 				ss.centers.push_back(Vector3(b.frame.pos[0], b.frame.pos[1], b.frame.pos[2]));
 			}
 		}
-		if (ss.radius > 0) {
+		if (ss.share_radius > 0) {
 			// share_radius is measured from instance origins, grown by each model's extent.
 			double extent = 0;
 			for (const InstanceBinding &b : bindings) {
 				extent = MAX(extent, (double)b.ref->stat.extent);
 			}
-			ss.radius += extent;
+			ss.share_radius += extent;
 		}
-		StaticShareResult res;
-		share_static_geometry(root, scan, world_id, ss, res);
+		GodotShareResult res;
+		share_godot_bodies(root, scan, world_id, ss, res);
 		static_watched = res.watched;
 		static_geoms = res.geoms;
+		mirror_records = res.mirrors;
 		for (const String &w : res.warnings) {
 			if (!warned_options.has("static:" + w)) { // once per message, not on every recompile
 				warned_options["static:" + w] = true;
-				UtilityFunctions::push_warning("MuJoCo shared static geometry: " + w);
+				UtilityFunctions::push_warning("MuJoCo shared Godot bodies: " + w);
 			}
 		}
 		for (ObjectID id : res.shapes) {
@@ -866,7 +874,26 @@ void MujocoWorldState::_compile() {
 			geom_static[g] = sg.second;
 		}
 	}
-	static_geom_count = (int)static_geoms.size();
+	static_geom_count = 0;
+	mirrors.clear();
+	for (const MirrorRecord &mr : mirror_records) {
+		int body = mj_name2id(m, mjOBJ_BODY, mr.body_name.utf8().get_data());
+		if (body < 0 || m->body_mocapid[body] < 0) {
+			continue;
+		}
+		Mirror mi;
+		mi.node = mr.node;
+		mi.rid = mr.rid;
+		mi.mocap = m->body_mocapid[body];
+		mju_copy3(mi.pos, m->body_pos + 3 * body);
+		mju_copy4(mi.quat, m->body_quat + 4 * body);
+		mirrors.push_back(mi);
+	}
+	for (const std::pair<String, ObjectID> &sg : static_geoms) {
+		if (sg.first.begins_with("__static/")) {
+			static_geom_count++;
+		}
+	}
 
 	for (size_t bi = 0; bi < bindings.size(); bi++) {
 		InstanceBinding &b = bindings[bi];
@@ -1267,9 +1294,12 @@ void MujocoWorldState::_advance(int p_substeps) {
 	in_step = true;
 	MujocoWorldState *prev = g_stepping;
 	g_stepping = this;
+	_read_mirrors();
 	for (int i = 0; i < p_substeps; i++) {
+		_place_mirrors(i * m->opt.timestep);
 		mj_step(m, d);
 	}
+	_place_mirrors(p_substeps * m->opt.timestep);
 	g_stepping = prev;
 	in_step = false;
 	if (constants_pending) {
@@ -1439,6 +1469,70 @@ void MujocoWorldState::_update_proxies() {
 	}
 }
 
+// Mirror poses come from the end of Godot's previous physics step, which is the start of this tick,
+// and are extrapolated with the body's velocities to each substep, so mirrors don't trail by a tick
+// (SPEC §7.1 point 4).
+void MujocoWorldState::_read_mirrors() {
+	if (mirrors.empty()) {
+		return;
+	}
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	for (Mirror &mi : mirrors) {
+		if (!mi.rid.is_valid()) {
+			continue;
+		}
+		Transform3D t = ps->body_get_state(mi.rid, PhysicsServer3D::BODY_STATE_TRANSFORM);
+		Vector3 lin = ps->body_get_state(mi.rid, PhysicsServer3D::BODY_STATE_LINEAR_VELOCITY);
+		Vector3 ang = ps->body_get_state(mi.rid, PhysicsServer3D::BODY_STATE_ANGULAR_VELOCITY);
+		Frame f = Frame::from_transform(t);
+		mju_copy3(mi.pos, f.pos);
+		mju_copy4(mi.quat, f.quat);
+		vec_to_mj(lin, mi.lin);
+		vec_to_mj(ang, mi.ang);
+	}
+}
+
+void MujocoWorldState::_place_mirrors(double p_dt) {
+	for (Mirror &mi : mirrors) {
+		mjtNum *p = d->mocap_pos + 3 * mi.mocap;
+		mjtNum *q = d->mocap_quat + 4 * mi.mocap;
+		for (int k = 0; k < 3; k++) {
+			p[k] = mi.pos[k] + mi.lin[k] * p_dt;
+		}
+		mjtNum w = mju_norm3(mi.ang);
+		if (w * p_dt > 1e-12) {
+			mjtNum axis[3] = { mi.ang[0] / w, mi.ang[1] / w, mi.ang[2] / w };
+			mjtNum dq[4];
+			mju_axisAngle2Quat(dq, axis, w * p_dt);
+			mju_mulQuat(q, dq, mi.quat); // world-frame angular velocity
+			mju_normalize4(q);
+		} else {
+			mju_copy4(q, mi.quat);
+		}
+	}
+}
+
+Array MujocoWorldState::get_contact_pairs() const {
+	Array out;
+	if (!m || !d) {
+		return out;
+	}
+	for (int64_t i = 0; i < d->ncon; i++) {
+		const mjContact &c = d->contact[i];
+		if (c.geom[0] < 0 || c.geom[1] < 0) {
+			continue;
+		}
+		Dictionary e;
+		e["geom1"] = mj_name(m, mjOBJ_GEOM, c.geom[0]);
+		e["geom2"] = mj_name(m, mjOBJ_GEOM, c.geom[1]);
+		e["body1"] = mj_name(m, mjOBJ_BODY, m->geom_bodyid[c.geom[0]]);
+		e["body2"] = mj_name(m, mjOBJ_BODY, m->geom_bodyid[c.geom[1]]);
+		e["dist"] = c.dist;
+		out.push_back(e);
+	}
+	return out;
+}
+
 void MujocoWorldState::_update_contacts() {
 	if (monitored.is_empty()) {
 		return;
@@ -1592,6 +1686,7 @@ Dictionary MujocoWorldState::get_stats() const {
 	s["shared_static_geoms"] = static_geom_count;
 	s["shared_static_bodies"] = (int64_t)static_watched.size();
 	s["proxies"] = (int64_t)proxies.size();
+	s["mirrors"] = (int64_t)mirrors.size();
 	s["last_error"] = last_error;
 	return s;
 }
@@ -1638,12 +1733,11 @@ void MujocoServer::connect_tree(SceneTree *p_tree) {
 }
 
 void MujocoServer::_on_node_changed(Node *p_node) {
-	bool relevant = false;
-	if (Object::cast_to<StaticBody3D>(p_node) && !Object::cast_to<AnimatableBody3D>(p_node)) {
-		relevant = true;
-	} else if (Object::cast_to<CollisionShape3D>(p_node)) {
+	// Shared static bodies and mirrored bodies (and their shapes) entering or leaving the tree.
+	bool relevant = is_shareable_type(p_node);
+	if (!relevant && Object::cast_to<CollisionShape3D>(p_node)) {
 		Node *parent = p_node->get_parent();
-		relevant = parent && Object::cast_to<StaticBody3D>(parent) && !Object::cast_to<AnimatableBody3D>(parent);
+		relevant = parent && is_shareable_type(parent);
 	}
 	if (relevant) {
 		_on_static_shape_changed();
