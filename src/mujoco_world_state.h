@@ -312,6 +312,10 @@ public:
 	void release(Node *p_body);
 	Array get_adopted_bodies() const;
 	bool is_empty() const { return instances.is_empty() && world_node == nullptr; }
+	// Frees the PhysicsServer3D objects (proxies, their shapes, the query sphere) while the World3D's
+	// space still exists: at quit, the world state outlives the World3D, and freeing a body after
+	// its space crashes Jolt.
+	void free_server_objects();
 	void run_controllers();
 	void update_debug_draw(); // SPEC §5.5 debug_draw
 	// Threading helpers (SPEC §7.6). data_for_caller() is the data a handle on this thread must use:

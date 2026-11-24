@@ -20,6 +20,10 @@ for model in franka_emika_panda unitree_go2; do
   done
   cp "$src/LICENSE" "$dst/LICENSE"
 done
+# Scene import (M6): the panda again, imported as an editable scene instead of a model resource.
+panda="$PROJECT/models/menagerie/franka_emika_panda"
+cp "$panda/panda.mjcf" "$panda/panda_scene.mjcf"
+[ -f "$panda/panda_scene.mjcf.import" ] || printf '[remap]\n\nimporter="godot_mujoco.mjcf_scene"\ntype="PackedScene"\n' > "$panda/panda_scene.mjcf.import"
 # MuJoCo's humanoid (performance test).
 mkdir -p "$PROJECT/models/humanoid"
 cp "$ROOT/thirdparty/models/humanoid.xml" "$PROJECT/models/humanoid/humanoid.mjcf"

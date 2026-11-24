@@ -3,6 +3,16 @@
 #include "mj_util.h"
 #include "mujoco_decomposition.h"
 #include "mujoco_inspector.h"
+#include "mujoco_attachment_3d.h"
+#include "mujoco_model_3d.h"
+#include "mujoco_visuals.h"
+
+#include <godot_cpp/classes/mesh_instance3d.hpp>
+#include <godot_cpp/classes/collision_shape3d.hpp>
+#include <godot_cpp/classes/concave_polygon_shape3d.hpp>
+#include <godot_cpp/classes/editor_scene_post_import_plugin.hpp>
+#include <godot_cpp/classes/undo_redo.hpp>
+#include <godot_cpp/classes/editor_undo_redo_manager.hpp>
 
 #include <godot_cpp/classes/editor_selection.hpp>
 
@@ -17,6 +27,9 @@
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include <algorithm>
+#include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -265,6 +278,176 @@ static bool xml_root_is(const String &p_text, const String &p_tag) {
 // ---------------------------------------------------------------------------------------------
 // Import
 
+// SPEC §5.1.1 concave_collision = DECOMPOSE (DECISIONS.md D43): each collision mesh is split into
+// convex pieces with Godot's V-HACD, and each geom using it becomes one geom per piece on the same
+// body. The pieces are built from the compiled mesh (MuJoCo's vertices, scaled and centred), so the
+// spec is compiled once here; the piece geoms take the original geom's compiled pose.
+static void decompose_collision_meshes(ImportContext &ctx, mjSpec *spec) {
+	struct Use {
+		mjsElement *geom;
+		String name;
+		bool temp_name;
+	};
+	std::vector<Use> uses;
+	for (mjsElement *ge = mjs_firstElement(spec, mjOBJ_GEOM); ge; ge = mjs_nextElement(spec, ge)) {
+		mjsGeom *g = mjs_asGeom(ge);
+		if (g->type != mjGEOM_MESH || (g->contype == 0 && g->conaffinity == 0)) {
+			continue;
+		}
+		if (mjs_getFrame(ge)) {
+			ctx.warn(vformat("concave_collision: geom '%s' is inside a <frame>; kept as one convex hull.", spec_name(ge)));
+			continue;
+		}
+		// Compiled geom ids don't follow element order: unnamed geoms get a temporary name.
+		Use u{ ge, spec_name(ge), false };
+		if (u.name.is_empty()) {
+			u.name = vformat("__decompose_geom%d", (int64_t)uses.size());
+			u.temp_name = true;
+			mjs_setName(ge, u.name.utf8().get_data());
+		}
+		uses.push_back(u);
+	}
+	if (uses.empty()) {
+		return;
+	}
+	mjVFS vfs;
+	mj_defaultVFS(&vfs);
+	Array keys = ctx.files.keys();
+	for (int i = 0; i < keys.size(); i++) {
+		String k = keys[i];
+		PackedByteArray data = ctx.files[k];
+		mj_addBufferVFS(&vfs, k.utf8().get_data(), data.ptr(), (int)data.size());
+	}
+	mjModel *m = mj_compile(spec, &vfs);
+	mj_deleteVFS(&vfs);
+	if (!m) {
+		for (Use &u : uses) {
+			if (u.temp_name) {
+				mjs_setName(u.geom, "");
+			}
+		}
+		return; // the compile below reports the error
+	}
+	HashMap<int, std::vector<String>> pieces_of; // mesh id -> piece mesh names (empty: keep)
+	int split_geoms = 0;
+	for (Use &u : uses) {
+		int gid = mj_name2id(m, mjOBJ_GEOM, u.name.utf8().get_data());
+		if (gid < 0) {
+			continue;
+		}
+		int mid = m->geom_dataid[gid];
+		String mesh_name = String::utf8(mj_id2name(m, mjOBJ_MESH, mid));
+		if (!pieces_of.has(mid)) {
+			PackedVector3Array faces;
+			const float *vert = m->mesh_vert + 3 * m->mesh_vertadr[mid];
+			const int *face = m->mesh_face + 3 * m->mesh_faceadr[mid];
+			for (int f = 0; f < m->mesh_facenum[mid]; f++) {
+				for (int k = 0; k < 3; k++) {
+					const float *p = vert + 3 * face[3 * f + k];
+					faces.push_back(Vector3(p[0], p[1], p[2]));
+				}
+			}
+			std::vector<String> names;
+			if (faces.size() >= 12) {
+				Ref<ConcavePolygonShape3D> shape;
+				shape.instantiate();
+				shape->set_faces(faces);
+				TypedArray<ConvexPolygonShape3D> pieces = MujocoConvexDecomposition::decompose(shape, Ref<MeshConvexDecompositionSettings>());
+				for (int i = 0; pieces.size() > 1 && i < pieces.size(); i++) {
+					Ref<ConvexPolygonShape3D> piece = pieces[i];
+					PackedVector3Array pts = piece->get_points();
+					std::vector<float> data;
+					for (const Vector3 &p : pts) {
+						data.insert(data.end(), { (float)p.x, (float)p.y, (float)p.z });
+					}
+					mjsMesh *pm = mjs_addMesh(spec, nullptr);
+					String name = vformat("%s__part%d", mesh_name, i);
+					mjs_setName(pm->element, name.utf8().get_data());
+					mjs_setFloat(pm->uservert, data.data(), (int)data.size());
+					names.push_back(name);
+				}
+			}
+			ctx.info(names.empty() ? vformat("collision mesh '%s' is convex enough: kept as one hull", mesh_name)
+								   : vformat("collision mesh '%s' decomposed into %d convex pieces", mesh_name, (int64_t)names.size()));
+			pieces_of[mid] = names;
+		}
+		const std::vector<String> &names = pieces_of[mid];
+		mjsGeom *g = mjs_asGeom(u.geom);
+		if (u.temp_name) {
+			mjs_setName(u.geom, "");
+		}
+		if (names.empty()) {
+			continue;
+		}
+		// Every piece is in the original mesh's compiled frame: give each geom that pose.
+		double pos[3], quat[4];
+		for (int k = 0; k < 3; k++) {
+			pos[k] = m->geom_pos[3 * gid + k];
+		}
+		for (int k = 0; k < 4; k++) {
+			quat[k] = m->geom_quat[4 * gid + k];
+		}
+		double mass = g->mass;
+		bool split_mass = mass > 0;
+		mjsBody *body = mjs_getParent(u.geom);
+		for (size_t i = 0; i < names.size(); i++) {
+			mjsGeom *pg = g;
+			if (i > 0) {
+				pg = mjs_addGeom(body, mjs_getDefault(u.geom));
+				pg->type = mjGEOM_MESH;
+				pg->contype = g->contype;
+				pg->conaffinity = g->conaffinity;
+				pg->condim = g->condim;
+				pg->priority = g->priority;
+				memcpy(pg->friction, g->friction, sizeof(g->friction));
+				pg->solmix = g->solmix;
+				memcpy(pg->solref, g->solref, sizeof(g->solref));
+				memcpy(pg->solimp, g->solimp, sizeof(g->solimp));
+				pg->margin = g->margin;
+				pg->gap = g->gap;
+				memcpy(pg->surfacevel, g->surfacevel, sizeof(g->surfacevel));
+				pg->adhesion = g->adhesion;
+				pg->density = g->density;
+				pg->typeinertia = g->typeinertia;
+				pg->fluid_ellipsoid = g->fluid_ellipsoid;
+				memcpy(pg->fluid_coefs, g->fluid_coefs, sizeof(g->fluid_coefs));
+				memcpy(pg->rgba, g->rgba, sizeof(g->rgba));
+				pg->group = g->group;
+				pg->castshadow = g->castshadow;
+				mjs_setString(pg->material, mjs_getString(g->material));
+				if (!u.temp_name) {
+					mjs_setName(pg->element, vformat("%s__part%d", u.name, (int64_t)i).utf8().get_data());
+				}
+			}
+			mjs_setString(pg->meshname, names[i].utf8().get_data());
+			memcpy(pg->pos, pos, sizeof(pos));
+			memcpy(pg->quat, quat, sizeof(quat));
+			pg->alt.type = mjORIENTATION_QUAT;
+			if (split_mass) {
+				pg->mass = mass / names.size(); // an explicit mass is shared equally
+			}
+		}
+		split_geoms++;
+	}
+	mj_deleteModel(m);
+	// Meshes no geom uses any more (all their users were split) are removed.
+	for (KeyValue<int, std::vector<String>> &kv : pieces_of) {
+		if (kv.value.empty()) {
+			continue;
+		}
+		String base = kv.value[0].get_slice("__part", 0);
+		bool used = false;
+		for (mjsElement *ge = mjs_firstElement(spec, mjOBJ_GEOM); ge && !used; ge = mjs_nextElement(spec, ge)) {
+			used = String::utf8(mjs_getString(mjs_asGeom(ge)->meshname)) == base;
+		}
+		mjsElement *me = mjs_findElement(spec, mjOBJ_MESH, base.utf8().get_data());
+		if (!used && me) {
+			mjs_delete(spec, me);
+		}
+	}
+	ctx.info(vformat("concave_collision = DECOMPOSE: %d collision geoms split", split_geoms));
+}
+
 Error import_model_file(const String &p_source, SourceKind p_kind, const Dictionary &p_options, Ref<MujocoModel> &r_model, String &r_log) {
 	ImportContext ctx;
 	ctx.kind = p_kind;
@@ -278,9 +461,6 @@ Error import_model_file(const String &p_source, SourceKind p_kind, const Diction
 		ctx.package_roots.push_back(ProjectSettings::get_singleton()->globalize_path(r).simplify_path());
 	}
 	ctx.info(vformat("source %s (%s)", p_source, p_kind == SourceKind::URDF ? "URDF" : "MJCF"));
-	if (ctx.concave_collision != 0) {
-		ctx.warn("concave_collision = DECOMPOSE is not implemented yet (later milestone); using HULL.");
-	}
 
 	String text = FileAccess::get_file_as_string(ctx.source_abs);
 	char err[1024] = "";
@@ -480,6 +660,10 @@ Error import_model_file(const String &p_source, SourceKind p_kind, const Diction
 	mjs_setString(spec->compiler.texturedir, "");
 	spec->strippath = 0;
 
+	if (ctx.concave_collision != 0) {
+		decompose_collision_meshes(ctx, spec);
+	}
+
 	// Compile against the file set: validates the model and is required by mj_saveXMLString.
 	mjVFS vfs;
 	mj_defaultVFS(&vfs);
@@ -569,6 +753,115 @@ PackedStringArray MujocoMJCFImportPlugin::_get_recognized_extensions() const {
 	return e;
 }
 
+PackedStringArray MujocoMJCFSceneImportPlugin::_get_recognized_extensions() const {
+	PackedStringArray e;
+	e.push_back("mjcf");
+	if ((bool)ProjectSettings::get_singleton()->get_setting("physics/mujoco/import_xml", false)) {
+		e.push_back("xml");
+	}
+	return e;
+}
+
+PackedStringArray MujocoURDFSceneImportPlugin::_get_recognized_extensions() const {
+	PackedStringArray e;
+	e.push_back("urdf");
+	return e;
+}
+
+static String node_name_for(const String &p_name) {
+	return p_name.validate_node_name().replace("/", "_");
+}
+
+Error MujocoSceneImportPluginBase::_import(const String &p_source_file, const String &p_save_path, const Dictionary &p_options,
+		const TypedArray<String> &p_platform_variants, const TypedArray<String> &p_gen_files) const {
+	Ref<MujocoModel> model;
+	String log;
+	Error e = import_model_file(p_source_file, kind(), p_options, model, log);
+	if (e != OK) {
+		UtilityFunctions::push_error(vformat("MuJoCo import of %s failed:\n%s", p_source_file, log));
+		return e;
+	}
+	const mjModel *ref = model->get_reference_model();
+	ERR_FAIL_NULL_V_MSG(ref, ERR_PARSE_ERROR, "MuJoCo scene import: " + model->get_reference_error());
+
+	MujocoModel3D *root = memnew(MujocoModel3D);
+	root->set_name(node_name_for(p_source_file.get_file().get_basename()));
+	root->set_model(model);
+	root->set_up_axis(model->get_default_up_axis());
+	root->set_visuals(MujocoModel3D::VISUALS_NONE); // the scene's own nodes draw the model
+
+	// One attachment per body that has visuals, nested like the bodies.
+	std::vector<MujocoAttachment3D *> attachment(ref->nbody, nullptr);
+	std::function<MujocoAttachment3D *(int)> attachment_for = [&](int b) -> MujocoAttachment3D * {
+		if (attachment[b]) {
+			return attachment[b];
+		}
+		MujocoAttachment3D *a = memnew(MujocoAttachment3D);
+		String name = b == 0 ? String("world") : String::utf8(mj_id2name(ref, mjOBJ_BODY, b));
+		a->set_name(node_name_for(name.begins_with("__") ? vformat("body_%d", b) : name));
+		a->set_body(name);
+		Node *parent = (b == 0 || ref->body_parentid[b] == 0) ? (Node *)root : (Node *)attachment_for(ref->body_parentid[b]);
+		parent->add_child(a, true);
+		a->set_owner(root);
+		attachment[b] = a;
+		return a;
+	};
+
+	VisualMeshCache cache;
+	int visuals = 0;
+	for (int g = 0; g < ref->ngeom; g++) {
+		int group = ref->geom_group[g];
+		if (group < 0 || group > 2) {
+			continue; // the default visual_groups (0-2)
+		}
+		const float *rgba = ref->geom_rgba + 4 * g;
+		int matid = ref->geom_matid[g];
+		float alpha = (matid >= 0 && rgba[0] == 0.5f && rgba[1] == 0.5f && rgba[2] == 0.5f && rgba[3] == 1.0f) ? ref->mat_rgba[4 * matid + 3] : rgba[3];
+		Transform3D extra;
+		Ref<Mesh> mesh = visual_mesh_for_geom(ref, g, "", model.ptr(), extra);
+		if (mesh.is_null() || alpha <= 0.0f) {
+			continue;
+		}
+		MeshInstance3D *mi = memnew(MeshInstance3D);
+		String gname = String::utf8(mj_id2name(ref, mjOBJ_GEOM, g));
+		mi->set_name(node_name_for(gname.begins_with("__") ? vformat("geom_%d", g) : gname));
+		mi->set_mesh(mesh);
+		mi->set_surface_override_material(0, visual_material_for_geom(ref, g, "", cache));
+		mi->set_transform(xform_from_quat(ref->geom_pos + 3 * g, ref->geom_quat + 4 * g) * extra);
+		MujocoAttachment3D *a = attachment_for(ref->geom_bodyid[g]);
+		a->add_child(mi, true);
+		mi->set_owner(root);
+		visuals++;
+	}
+	// Godot-side visuals recorded by the importer (e.g. Collada meshes of a URDF), as scene instances.
+	Array gv = model->get_godot_visuals();
+	for (int i = 0; i < gv.size(); i++) {
+		Dictionary v = gv[i];
+		Ref<PackedScene> scene = v.get("scene", Variant());
+		String body = v.get("body", "");
+		int b = body == "world" ? 0 : mj_name2id(ref, mjOBJ_BODY, body.utf8().get_data());
+		if (scene.is_null() || b < 0) {
+			continue;
+		}
+		Node3D *n = Object::cast_to<Node3D>(scene->instantiate(PackedScene::GEN_EDIT_STATE_INSTANCE));
+		if (!n) {
+			continue;
+		}
+		n->set_transform(v.get("transform", Transform3D()));
+		attachment_for(b)->add_child(n, true);
+		n->set_owner(root);
+		visuals++;
+	}
+	model->set_godot_visuals(Array()); // drawn by the scene's own nodes now
+	Ref<PackedScene> packed;
+	packed.instantiate();
+	Error pe = packed->pack(root);
+	memdelete(root);
+	ERR_FAIL_COND_V(pe != OK, pe);
+	UtilityFunctions::print_verbose(vformat("MuJoCo scene import of %s: %d visual nodes.", p_source_file, visuals));
+	return ResourceSaver::get_singleton()->save(packed, p_save_path + String(".scn"), ResourceSaver::FLAG_COMPRESS);
+}
+
 PackedStringArray MujocoURDFImportPlugin::_get_recognized_extensions() const {
 	PackedStringArray e;
 	e.push_back("urdf");
@@ -576,18 +869,75 @@ PackedStringArray MujocoURDFImportPlugin::_get_recognized_extensions() const {
 }
 
 // SPEC §9.2: replaces the concave collision shapes under the selected nodes with convex pieces,
-// cached in the scene as resources.
+// cached in the scene as resources. One undoable action: the first piece replaces the shape, the
+// others are new CollisionShape3D siblings.
 void MujocoEditorPlugin::_decompose_selection() {
 	EditorInterface *ei = EditorInterface::get_singleton();
+	Node *scene_root = ei->get_edited_scene_root();
 	TypedArray<Node> selected = ei->get_selection()->get_selected_nodes();
-	int replaced = 0;
+	std::vector<CollisionShape3D *> found;
 	for (int i = 0; i < selected.size(); i++) {
-		replaced += MujocoConvexDecomposition::decompose_tree(Object::cast_to<Node>(selected[i]), Ref<MeshConvexDecompositionSettings>());
+		std::vector<Node *> stack = { Object::cast_to<Node>(selected[i]) };
+		while (!stack.empty()) {
+			Node *n = stack.back();
+			stack.pop_back();
+			if (!n) {
+				continue;
+			}
+			CollisionShape3D *cs = Object::cast_to<CollisionShape3D>(n);
+			if (cs && Object::cast_to<ConcavePolygonShape3D>(cs->get_shape().ptr()) && std::find(found.begin(), found.end(), cs) == found.end()) {
+				found.push_back(cs);
+			}
+			for (int c = 0; c < n->get_child_count(); c++) {
+				stack.push_back(n->get_child(c));
+			}
+		}
 	}
-	if (replaced > 0) {
-		ei->mark_scene_as_unsaved();
+	EditorUndoRedoManager *ur = get_undo_redo();
+	int replaced = 0;
+	bool open = false;
+	for (CollisionShape3D *cs : found) {
+		TypedArray<ConvexPolygonShape3D> pieces = MujocoConvexDecomposition::decompose(cs->get_shape(), Ref<MeshConvexDecompositionSettings>());
+		Node *parent = cs->get_parent();
+		if (pieces.is_empty() || !parent) {
+			continue;
+		}
+		if (!open) {
+			ur->create_action("Decompose Concave Collision Shapes", UndoRedo::MERGE_DISABLE, scene_root);
+			open = true;
+		}
+		ur->add_do_property(cs, "shape", pieces[0]);
+		ur->add_undo_property(cs, "shape", cs->get_shape());
+		for (int i = 1; i < pieces.size(); i++) {
+			CollisionShape3D *piece = memnew(CollisionShape3D);
+			piece->set_name(String(cs->get_name()) + "_" + itos(i));
+			piece->set_shape(pieces[i]);
+			piece->set_transform(cs->get_transform());
+			ur->add_do_method(parent, "add_child", piece, true);
+			ur->add_do_method(parent, "move_child", piece, cs->get_index() + i);
+			ur->add_do_method(piece, "set_owner", cs->get_owner());
+			ur->add_do_reference(piece);
+			ur->add_undo_method(parent, "remove_child", piece);
+		}
+		replaced++;
+	}
+	if (open) {
+		ur->commit_action();
 	}
 	UtilityFunctions::print(vformat("MuJoCo: decomposed %d concave collision shape(s) into convex pieces.", replaced));
+}
+
+// SPEC §9.2: an import option on 3D scenes (glTF, Collada, FBX, ...) that decomposes their concave
+// collision shapes (e.g. from -col nodes) at import time, so MuJoCo collides with the real shape.
+void MujocoScenePostImportPlugin::_get_import_options(const String &p_path) {
+	add_import_option_advanced(Variant::BOOL, "mujoco/decompose_concave_collision", false);
+}
+
+void MujocoScenePostImportPlugin::_post_process(Node *p_scene) {
+	if ((bool)get_option_value("mujoco/decompose_concave_collision")) {
+		int n = MujocoConvexDecomposition::decompose_tree(p_scene, Ref<MeshConvexDecompositionSettings>());
+		UtilityFunctions::print_verbose(vformat("MuJoCo: decomposed %d concave collision shape(s) at import.", n));
+	}
 }
 
 void MujocoEditorPlugin::_notification(int p_what) {
@@ -596,12 +946,24 @@ void MujocoEditorPlugin::_notification(int p_what) {
 		urdf_importer.instantiate();
 		add_import_plugin(mjcf_importer);
 		add_import_plugin(urdf_importer);
+		mjcf_scene_importer.instantiate();
+		urdf_scene_importer.instantiate();
+		add_import_plugin(mjcf_scene_importer);
+		add_import_plugin(urdf_scene_importer);
+		post_import.instantiate();
+		add_scene_post_import_plugin(post_import);
 		add_tool_menu_item("MuJoCo: Decompose Concave Collision Shapes", callable_mp(this, &MujocoEditorPlugin::_decompose_selection));
 		inspector = Ref<MujocoInspectorPlugin>(memnew(MujocoInspectorPlugin));
 		add_inspector_plugin(inspector);
 	} else if (p_what == NOTIFICATION_EXIT_TREE) {
 		remove_import_plugin(mjcf_importer);
 		remove_import_plugin(urdf_importer);
+		remove_import_plugin(mjcf_scene_importer);
+		remove_import_plugin(urdf_scene_importer);
+		mjcf_scene_importer.unref();
+		urdf_scene_importer.unref();
+		remove_scene_post_import_plugin(post_import);
+		post_import.unref();
 		remove_tool_menu_item("MuJoCo: Decompose Concave Collision Shapes");
 		remove_inspector_plugin(inspector);
 		inspector.unref();

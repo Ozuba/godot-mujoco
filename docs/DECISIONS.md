@@ -462,3 +462,54 @@ the target is met with a factor of 6 to spare.
   physics thread and warns once, naming them.
 - **Measured** (`tests/threaded`): the threaded trajectory equals the unthreaded one one tick later, bit for bit. The
   main thread's cost per tick fell from ~260 µs to ~60 µs for the Go2; most of the 60 µs is the `mj_copyData`.
+
+### D41. Debug draw (§5.5, §9.1)
+- **One `ImmediateMesh`** (unshaded line list, an internal child of `MujocoWorld`, not saved), rebuilt after each tick's
+  write-back, and on the editor's process frame, so the flags also work as editor gizmos.
+- **Flags:** `GEOMS` (non-colliding geoms), `COLLISION_GEOMS`, `CONTACTS` (point and normal), `CONTACT_FORCES`
+  (1 cm per newton), `CENTERS_OF_MASS`, `JOINT_AXES`, `INTERACTION_VOLUMES`, `ADOPTED_BODIES`, plus two the spec
+  didn't list: `BODY_FRAMES` and `SITES`. These cover §9.1's gizmo list (body frames, joint axes, sites) without
+  separate `EditorNode3DGizmoPlugin`s. Joint limit arcs and interactive handles aren't drawn.
+- **Pool spares** (parked mocap and adoption bodies) are skipped. Meshes and height fields draw as their bounding box.
+
+### D42. Inspector plugin and Save as MJCF (§9.1)
+- **`MujocoInspectorPlugin`** adds to a `MujocoModel3D`: a summary line (bodies, joints and dofs, actuators, sensors,
+  geoms, meshes, or the model's error), the body tree with each body's joints, "Reimport model" (`EditorFileSystem.reimport_files` on the model's
+  source) and "Save as MJCF..." (a file dialog, then `MujocoModel.save_mjcf()`).
+- **`MujocoModel.save_mjcf(path)`** writes the spec as MJCF plus every file of its file set next to it, so the
+  result is a self-contained model that imports like any other.
+- **Validate** (§9.1) has no separate button: the editor already compiles each `World3D`'s world live (§9.3) and
+  reports errors with instance and override key through `compile_failed` and the Output panel.
+
+### D43. Import as editable scene (§8, §14.2 #20)
+- **Two more importers** (`godot_mujoco.mjcf_scene`, `godot_mujoco.urdf_scene`) for the same extensions, chosen per
+  file with "Import As" in the Import dock. The model resource stays the default (lower priority for the scene ones).
+- **The scene:** the root is a `MujocoModel3D` with the imported model embedded and `visuals = NONE`; each body that
+  has visuals gets a `MujocoAttachment3D`, nested like the bodies; each visual geom (default `visual_groups`, 0–2)
+  becomes a `MeshInstance3D` with the mesh and material the generated visuals would use; Godot-side visuals
+  (§5.1.1) are instanced under their body's attachment. Everything can then be restyled, relayered or replaced, the
+  way an inherited glTF scene is edited. Measured on the Panda: 11 attachments, 58 meshes; attachments follow their
+  bodies exactly (error 0) and no generated visuals are built.
+- The import options are the model importer's, so a scene can also decompose collision meshes (D44).
+
+### D44. Decomposition: import option, scene post-import, undo (§5.1.1, §9.2)
+- **`concave_collision = DECOMPOSE`** (model importers): the spec is compiled once at import; each collision mesh's
+  compiled vertices (scaled, centred) go through V-HACD; meshes that come out as more than one piece get one
+  vertex-only mesh asset per piece (`<mesh>__part<i>`), and each geom using them becomes one geom per piece on the
+  same body, with the original geom's compiled pose and contact, inertia and visual attributes (an explicit `mass`
+  is shared equally). Meshes no geom uses any more are removed. Geoms inside a `<frame>` keep one hull, with a
+  warning. Checks: a box dropped into a U-shaped mesh rests on top of the hull with `HULL` and inside the U with
+  `DECOMPOSE` (`tests/decompose_import`); on the Panda only the finger mesh splits (4 pieces), and every body's
+  collision bounds match the original within 0.5 mm.
+- **Scene import option:** `MujocoScenePostImportPlugin` adds `mujoco/decompose_concave_collision` (advanced) to
+  Godot's own 3D scene importer (glTF, Collada, FBX...), which decomposes the scene's concave shapes (e.g. from
+  `-col` nodes) after import.
+- **The editor tool is one undoable action:** the first piece replaces the shape (`shape` property), the others are
+  added as siblings with `add_child`/`remove_child` and kept alive by the history.
+
+### D45. Freeing server objects before the World3D (§7.2)
+Proxies, their cached shapes and the adoption query sphere were freed only when a world state was destroyed. At quit
+the world states outlive the `World3D` (they are freed when the extension unloads), and with Jolt, freeing a body
+whose space is gone crashes (SIGSEGV on exit in four tests, after their results were printed). These objects are now
+freed as soon as a world has no instances and no `MujocoWorld` node, while its space still exists; they're recreated
+by the next compile. The test runner now fails the suite if any Godot process dies from a signal.

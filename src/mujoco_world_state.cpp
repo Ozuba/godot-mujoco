@@ -218,6 +218,15 @@ MujocoWorldState::~MujocoWorldState() {
 		}
 	}
 	_free_compiled();
+	free_server_objects();
+	if (vfs_ready) {
+		mj_deleteVFS(&vfs);
+	}
+}
+
+void MujocoWorldState::free_server_objects() {
+	wait_step();
+	_free_proxies();
 	if (PhysicsServer3D *ps = PhysicsServer3D::get_singleton()) {
 		for (KeyValue<String, RID> &kv : proxy_shape_cache) {
 			ps->free_rid(kv.value);
@@ -226,9 +235,8 @@ MujocoWorldState::~MujocoWorldState() {
 			ps->free_rid(query_sphere);
 		}
 	}
-	if (vfs_ready) {
-		mj_deleteVFS(&vfs);
-	}
+	proxy_shape_cache.clear();
+	query_sphere = RID();
 }
 
 void MujocoWorldState::_free_compiled(bool p_defer) {
@@ -2116,6 +2124,7 @@ MujocoWorldState *MujocoServer::get_world(uint64_t p_world, bool p_create) {
 void MujocoServer::release_world_if_empty(uint64_t p_world) {
 	MujocoWorldState **w = worlds.getptr(p_world);
 	if (w && (*w)->is_empty()) {
+		(*w)->free_server_objects();
 		// Defer, so a world isn't freed while it's being stepped.
 		callable_mp(this, &MujocoServer::_on_process_frame).call_deferred();
 	}

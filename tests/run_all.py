@@ -22,7 +22,12 @@ def godot(args, cwd=None, timeout=300, env=None):
     except subprocess.TimeoutExpired as e:
         out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
         return -1, out + "\n(timed out after %d s)" % timeout
+    if p.returncode < 0:
+        CRASHES.append("%s: signal %d" % (" ".join(a for a in args if a.startswith("--test=") or a.startswith("--editor-test") or a in ("--import", "--export-pack")) or args[-1], -p.returncode))
     return p.returncode, p.stdout + p.stderr
+
+
+CRASHES = []
 
 
 def result_line(output):
@@ -194,6 +199,9 @@ def main():
         r.get("surface_gap", 0)) if "penetration" in r else "")
 
     jolt = '3d/physics_engine="Jolt Physics"\n'
+    r = run_test("decompose_import")
+    add("M6 import option: decompose concave meshes", r, "U-shaped mesh in %s pieces: box rests at %.3f m inside the U (hull: on top, %.3f m)" % (
+        r.get("pieces"), r.get("decomposed_box_y", 0), r.get("hull_box_y", 0)) if "pieces" in r else "")
     r = run_test("raycast", override="[physics]\n" + jolt)
     add("M3 raycast hits moving arm, returns handle", r, "%s/%s rays hit %s; hand moved %.2f m; %s proxies (%s)" % (
         r.get("arm_hits"), r.get("rays"), r.get("hit_bodies"), r.get("hand_travel", 0), r.get("proxies"), r.get("physics_engine")) if "rays" in r else "")
@@ -290,11 +298,14 @@ def main():
     print("-" * (w + 60))
     print("%d passed, %d failed, %d skipped in %.0f s." % (
         sum(1 for _, ok, _ in rows if ok), len(failed), sum(1 for _, ok, _ in rows if ok is None), time.time() - t0))
+    if CRASHES:
+        # A crash after the result line (e.g. on exit) still fails the suite.
+        print("Godot crashed (%d): %s" % (len(CRASHES), "; ".join(CRASHES)))
     if a.keep:
         print("Artifacts kept in " + work)
     else:
         shutil.rmtree(work, ignore_errors=True)
-    sys.exit(1 if failed else 0)
+    sys.exit(1 if failed or CRASHES else 0)
 
 
 if __name__ == "__main__":

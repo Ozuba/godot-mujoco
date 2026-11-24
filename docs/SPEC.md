@@ -237,7 +237,7 @@ At most one per `World3D`; a second is an error. Without it, the world uses Proj
 | `background_recompile` | `.../background_recompile` | true | Compile on a worker thread and swap when done (§6.5). |
 | `proxies` | `.../proxies` | true | §7.2. |
 | `threaded` | `.../threaded` | false | §7.6. |
-| `debug_draw` | — | 0 | Flags: geoms, collision geoms, contacts, contact forces, centers of mass, joint axes, interaction volumes, adopted bodies. |
+| `debug_draw` | — | 0 | Flags: geoms, collision geoms, contacts, contact forces, centers of mass, joint axes, interaction volumes, adopted bodies, body frames, sites. Drawn in the editor too. |
 | `options_source` | — | empty | Optional `NodePath` to a `MujocoModel3D`. Its model's `<option>` values seed every world setting not changed on this node or in Project Settings. |
 | `arena_size` | `.../arena_size` | 0 | MuJoCo's arena (`memory`) in bytes. 0 sizes it automatically from the models' own `<size memory>` values plus headroom for shared geometry, mirrors and the adoption pool. |
 
@@ -415,19 +415,19 @@ With `visuals = NODES` or `SERVER`, an instance draws its model's visual geoms (
 - **`NODES` (default):** internal `MeshInstance3D` nodes (not saved with the scene), driven like attachments. They're nodes so that Godot features working on nodes (layers, visibility ranges, GI, occlusion, editor picking, other addons, node-based sensors) apply. Typical robots have tens to a few hundred visual geoms, which nodes handle easily.
 - **`SERVER`:** one `RenderingServer` instance per visual geom, with no nodes, and with transforms written in one batch per tick. For models with thousands of visual geoms. Node-based features don't see these visuals, and the inspector says so.
 - **Godot-side visuals** recorded by the importers (§5.1.1, e.g. Collada meshes from a URDF) are instantiated as scenes on internal attachments at their recorded body and pose, so they render exactly like model visuals in both modes.
-- **Customizing visuals:** custom visuals go on attachments with `visuals = NONE`. In M6, importing a model as an editable scene (instance plus attachments with real mesh nodes, like a glTF scene) replaces per-instance `visual_layers` / `material_override` properties.
+- **Customizing visuals:** custom visuals go on attachments with `visuals = NONE`. Importing a model as an editable scene ("Import As: MuJoCo Model as Scene") produces exactly that: a `MujocoModel3D` root with `visuals = NONE` and one `MujocoAttachment3D` per body with real `MeshInstance3D` nodes, edited like an inherited glTF scene. This replaces per-instance `visual_layers` / `material_override` properties.
 
 ## 9. Editor support
 
 ### 9.1 Tools
-- **Inspector for `MujocoModel3D`:** the override properties (§5.2) give the model's elements, with editable values, highlighting of overridden values and per-value revert, through Godot's standard inspector. An inspector plugin adds the body tree and a "Reimport model" button, which reimports the model's source file, to pick up changes to included files and meshes (§5.1.1).
-- **Gizmos:** body frames, joint axes and limit arcs, sites, and the instance's model drawn in its initial state, so scenes can be laid out without running.
-- **Validate:** compiles the `World3D`'s MuJoCo world in the editor and lists errors with instance, element and override key.
+- **Inspector for `MujocoModel3D`:** the override properties (§5.2) give the model's elements, with editable values, highlighting of overridden values and per-value revert, through Godot's standard inspector. An inspector plugin adds a summary, the body tree, a "Reimport model" button, which reimports the model's source file, to pick up changes to included files and meshes (§5.1.1), and "Save as MJCF...".
+- **Gizmos:** body frames, joint axes and limit arcs, sites, and the instance's model drawn in its initial state, so scenes can be laid out without running. Provided by the `debug_draw` flags, which also draw in the editor; limit arcs aren't drawn (DECISIONS.md D41).
+- **Validate:** compiles the `World3D`'s MuJoCo world in the editor and lists errors with instance, element and override key. The editor compiles live (§9.3), so this is continuous rather than a button (D42).
 - **Save as MJCF:** on a `MujocoModel`, writes its spec back to a file (the deliberate way to change a source model). On the world, `save_mjcf()`.
 - **Runtime debug draw:** the `debug_draw` flags.
 
 ### 9.2 Convex decomposition helper
-An editor tool (MuJoCo menu item in Project → Tools, acting on the selected nodes), a scripting API (`MujocoConvexDecomposition.decompose()`, `decompose_collision_shape()`, `decompose_tree()`), and an optional import post-processor (M6), that replaces a `ConcavePolygonShape3D` with several `ConvexPolygonShape3D`s using Godot's V-HACD. Without explicit settings it allows up to 32 pieces with a strict concavity (Godot's own defaults produce a single hull). The result is cached in the scene as resources, so nothing is decomposed at runtime, and the same colliders serve Godot physics and MuJoCo. Its settings are exposed, and the docs warn that thin architecture may come out slightly bloated.
+An editor tool (MuJoCo menu item in Project → Tools, acting on the selected nodes), a scripting API (`MujocoConvexDecomposition.decompose()`, `decompose_collision_shape()`, `decompose_tree()`), and an import option on Godot's 3D scene importer (`mujoco/decompose_concave_collision`), that replaces a `ConcavePolygonShape3D` with several `ConvexPolygonShape3D`s using Godot's V-HACD. Without explicit settings it allows up to 32 pieces with a strict concavity (Godot's own defaults produce a single hull). The editor tool is one undoable action. The result is cached in the scene as resources, so nothing is decomposed at runtime, and the same colliders serve Godot physics and MuJoCo. Its settings are exposed, and the docs warn that thin architecture may come out slightly bloated.
 
 ### 9.3 Behaviour in the editor
 - **The world compiles in the editor but never steps.** Compiling gives gizmos, attachments and visuals the model's initial state (keyframe and `initial_joint_positions`), so scenes can be laid out without running.
@@ -487,7 +487,7 @@ Building the world (§6) is separate from stepping it. A future headless mode co
 | **M3 Shared geometry and proxies** (done) | Static sharing, shape mapping, collision filtering, proxies, convex decomposition tool | A free-floating MuJoCo box dropped onto shared, decomposed level geometry rests without penetrating more than its margin. A Godot raycast hits a moving arm link and returns its `MujocoBody` handle. A Jolt ball rolled into the arm bounces off it, with the separate physics thread off and on. |
 | **M4 Mirrors** (done) | Mocap mirrors of kinematic and non-adopted rigid Godot bodies | An `AnimatableBody3D` door pushes a free MuJoCo object. A wheeled MuJoCo robot can't drive through a Godot `CharacterBody3D`. MuJoCo reports no contacts between mirrors and shared static geoms, or between two mirrors (§6.3). |
 | **M5 Adoption** (done) | Interaction volumes, pool, handover both ways, adoption policies; mirror pool; background recompiles | The arm grasps a Jolt `RigidBody3D` box inside its volume and lifts it; the released box comes to rest in Godot physics. Momentum is conserved across each handover within 1e-9 relative. No recompiles happen during the test. An `"exact"` convex-mesh tool recompiles once on its first adoption and never again. |
-| **M6 Polish** | Threading, debug draw, inspector plugin, import as editable scene (§14.2 #20), performance targets (§11.1) | Threaded mode behaves identically apart from the documented extra tick of lag. Targets met on the reference machine. |
+| **M6 Polish** (done) | Threading, debug draw, inspector plugin, import as editable scene (§14.2 #20), performance targets (§11.1) | Threaded mode behaves identically apart from the documented extra tick of lag. Targets met on the reference machine. |
 
 ## 14. Decisions and open questions
 
@@ -520,7 +520,7 @@ Deciding question 1 also fixed a revision 3 bug: runtime loading couldn't work i
 | 18 | Attachment offset | Stored in `offset_transform`; the node's transform is driven. | §5.3 |
 | 19 | Posing and driving robots without scripts | `pose/<joint>` and `control/<actuator>` properties: initial state in the editor, live values at runtime, animatable. | §5.2 |
 | 21 | Recompile cost | Measured ~50 ms per robot in MuJoCo's compiler: recompiles run in the background and swap when done; spawned and freed mirrors use a pool and never recompile. | §6.5, §7.3 |
-| 20 | Editable visuals | An import option producing a scene (instance plus attachments with real mesh nodes), like glTF; replaces `visual_layers`/`material_override`. Planned for M6. | §8, §13 |
+| 20 | Editable visuals | An import option producing a scene (instance plus attachments with real mesh nodes), like glTF; replaces `visual_layers`/`material_override`. Done in M6 (DECISIONS.md D43). | §8, §13 |
 
 ### 14.3 Open
 None.

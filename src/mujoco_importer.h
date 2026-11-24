@@ -5,6 +5,7 @@
 
 #include <godot_cpp/classes/editor_import_plugin.hpp>
 #include <godot_cpp/classes/editor_plugin.hpp>
+#include <godot_cpp/classes/editor_scene_post_import_plugin.hpp>
 #include <godot_cpp/classes/editor_inspector_plugin.hpp>
 
 namespace godot_mujoco {
@@ -69,12 +70,69 @@ public:
 	PackedStringArray _get_recognized_extensions() const override;
 };
 
+// The same model files imported as editable scenes (SPEC revision 5 #20): a MujocoModel3D root with
+// visuals = NONE, one MujocoAttachment3D per body (nested like the bodies), and real MeshInstance3D
+// visuals that can be restyled, relayered or replaced. Chosen per file with "Import As".
+class MujocoSceneImportPluginBase : public MujocoImportPluginBase {
+	GDCLASS(MujocoSceneImportPluginBase, MujocoImportPluginBase)
+
+protected:
+	static void _bind_methods() {}
+
+public:
+	String _get_save_extension() const override { return "scn"; }
+	String _get_resource_type() const override { return "PackedScene"; }
+	float _get_priority() const override { return 0.5f; } // the model resource stays the default
+	Error _import(const String &p_source_file, const String &p_save_path, const Dictionary &p_options,
+			const TypedArray<String> &p_platform_variants, const TypedArray<String> &p_gen_files) const override;
+};
+
+class MujocoMJCFSceneImportPlugin : public MujocoSceneImportPluginBase {
+	GDCLASS(MujocoMJCFSceneImportPlugin, MujocoSceneImportPluginBase)
+
+protected:
+	static void _bind_methods() {}
+	SourceKind kind() const override { return SourceKind::MJCF; }
+
+public:
+	String _get_importer_name() const override { return "godot_mujoco.mjcf_scene"; }
+	String _get_visible_name() const override { return "MuJoCo Model as Scene (MJCF)"; }
+	PackedStringArray _get_recognized_extensions() const override;
+};
+
+class MujocoURDFSceneImportPlugin : public MujocoSceneImportPluginBase {
+	GDCLASS(MujocoURDFSceneImportPlugin, MujocoSceneImportPluginBase)
+
+protected:
+	static void _bind_methods() {}
+	SourceKind kind() const override { return SourceKind::URDF; }
+
+public:
+	String _get_importer_name() const override { return "godot_mujoco.urdf_scene"; }
+	String _get_visible_name() const override { return "MuJoCo Model as Scene (URDF)"; }
+	PackedStringArray _get_recognized_extensions() const override;
+};
+
+class MujocoScenePostImportPlugin : public EditorScenePostImportPlugin {
+	GDCLASS(MujocoScenePostImportPlugin, EditorScenePostImportPlugin)
+
+protected:
+	static void _bind_methods() {}
+
+public:
+	void _get_import_options(const String &p_path) override;
+	void _post_process(Node *p_scene) override;
+};
+
 class MujocoEditorPlugin : public EditorPlugin {
 	GDCLASS(MujocoEditorPlugin, EditorPlugin)
 
 	Ref<MujocoMJCFImportPlugin> mjcf_importer;
 	Ref<MujocoURDFImportPlugin> urdf_importer;
 	Ref<EditorInspectorPlugin> inspector;
+	Ref<MujocoMJCFSceneImportPlugin> mjcf_scene_importer;
+	Ref<MujocoURDFSceneImportPlugin> urdf_scene_importer;
+	Ref<MujocoScenePostImportPlugin> post_import;
 
 protected:
 	static void _bind_methods() {}

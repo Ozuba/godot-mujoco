@@ -1,0 +1,12 @@
+<mujoco model="u_decompose">
+  <asset>
+    <mesh name="u" file="u.obj"/>
+  </asset>
+  <worldbody>
+    <geom name="u" type="mesh" mesh="u"/>
+    <body name="box" pos="0 0 1.6">
+      <freejoint/>
+      <geom name="box" type="box" size="0.1 0.1 0.1" mass="0.1"/>
+    </body>
+  </worldbody>
+</mujoco>

@@ -124,6 +124,79 @@ func _run() -> void:
 	r["save_mjcf"] = save_err == OK and FileAccess.file_exists("user://saved_model/panda.mjcf")
 	ok = ok and r["save_mjcf"]
 
+	# A model imported as an editable scene (SPEC revision 5 #20): real nodes, no generated visuals,
+	# attachments that follow the bodies.
+	var scene_res = load("res://models/menagerie/franka_emika_panda/panda_scene.mjcf")
+	var sc := {"is_scene": scene_res is PackedScene}
+	if scene_res is PackedScene:
+		var inst: Node = scene_res.instantiate()
+		sc["root_is_model"] = inst is MujocoModel3D
+		var meshes := inst.find_children("*", "MeshInstance3D", true, false)
+		var atts := inst.find_children("*", "MujocoAttachment3D", true, false)
+		sc["mesh_instances"] = meshes.size()
+		sc["attachments"] = atts.size()
+		if inst is MujocoModel3D:
+			sc["visuals_none"] = inst.visuals == MujocoModel3D.VISUALS_NONE
+			inst.position = Vector3(0, 1, 0)
+			root.add_child(inst)
+			await _wait(1.0)
+			sc["instances"] = world.get_stats().get("instances", 0)
+			sc["generated_visuals"] = _visual_nodes(inst)
+			var err := 0.0
+			for a in atts:
+				err = maxf(err, a.global_transform.origin.distance_to(inst.body(a.body).global_transform.origin))
+			sc["attachment_error"] = err
+			root.remove_child(inst)
+		inst.free()
+		await _wait(0.6)
+	r["scene_import"] = sc
+	ok = ok and sc.get("root_is_model", false) and sc.get("visuals_none", false) and sc.get("mesh_instances", 0) >= 10 \
+		and sc.get("attachments", 0) >= 8 and sc.get("instances", 0) == 2 and sc.get("generated_visuals", 1) == 0 \
+		and sc.get("attachment_error", 1.0) < 1e-5
+
+	# Decomposition (SPEC 9.2): the scene import option, and the undoable tool.
+	var dec := {}
+	var u = load("res://models/decompose/u_shape.gltf")
+	if u is PackedScene:
+		var ui: Node = u.instantiate()
+		dec["import_convex"] = _shape_count(ui, "ConvexPolygonShape3D")
+		dec["import_concave"] = _shape_count(ui, "ConcavePolygonShape3D")
+		var body := StaticBody3D.new()
+		body.name = "ConcaveBody"
+		root.add_child(body)
+		body.owner = root
+		var cs := CollisionShape3D.new()
+		cs.name = "Shape"
+		var concave := ConcavePolygonShape3D.new()
+		var src: CollisionShape3D = null
+		var faces := PackedVector3Array()
+		for m in ui.find_children("*", "MeshInstance3D", true, false):
+			faces = m.mesh.get_faces()
+		if faces.is_empty():
+			# -colonly drops the mesh: rebuild the faces from the generator's boxes.
+			faces = _u_faces()
+		concave.set_faces(faces)
+		cs.shape = concave
+		body.add_child(cs)
+		cs.owner = root
+		ui.free()
+		EditorInterface.get_selection().clear()
+		EditorInterface.get_selection().add_node(body)
+		dec["tool_found"] = _press_tool("MuJoCo: Decompose Concave Collision Shapes")
+		dec["after_tool"] = [_shape_count(body, "ConvexPolygonShape3D"), _shape_count(body, "ConcavePolygonShape3D")]
+		var ur: UndoRedo = get_undo_redo().get_history_undo_redo(get_undo_redo().get_object_history_id(root))
+		ur.undo()
+		dec["after_undo"] = [_shape_count(body, "ConvexPolygonShape3D"), _shape_count(body, "ConcavePolygonShape3D")]
+		ur.redo()
+		dec["after_redo"] = [_shape_count(body, "ConvexPolygonShape3D"), _shape_count(body, "ConcavePolygonShape3D")]
+		root.remove_child(body)
+		body.free()
+		await _wait(0.6)
+	r["decomposition"] = dec
+	ok = ok and dec.get("import_convex", 0) >= 2 and dec.get("import_concave", 1) == 0 and dec.get("tool_found", false) \
+		and dec["after_tool"][0] >= 2 and dec["after_tool"][1] == 0 and dec["after_undo"] == [0, 1] \
+		and dec["after_redo"] == dec["after_tool"]
+
 	# Nothing generated is saved: packing the edited scene keeps only the authored nodes.
 	var ps := PackedScene.new()
 	ps.pack(root)
@@ -134,6 +207,35 @@ func _run() -> void:
 	r["saved_has_generated"] = text.contains("_MujocoVisuals") or text.contains("MeshInstance3D")
 	ok = ok and r["saved_node_count"] == 4 and not r["saved_has_generated"]
 	_finish(ok, r)
+
+func _shape_count(n: Node, cls: String) -> int:
+	var c := 0
+	for cs in n.find_children("*", "CollisionShape3D", true, false):
+		if cs.shape and cs.shape.is_class(cls):
+			c += 1
+	return c
+
+func _u_faces() -> PackedVector3Array:
+	var st := SurfaceTool.new()
+	var mesh := ArrayMesh.new()
+	for b in [[Vector3(-0.5, 0, -0.1), Vector3(0.5, 0.2, 0.1)], [Vector3(-0.5, 0.2, -0.1), Vector3(-0.3, 1, 0.1)], [Vector3(0.3, 0.2, -0.1), Vector3(0.5, 1, 0.1)]]:
+		var bm := BoxMesh.new()
+		bm.size = b[1] - b[0]
+		st.append_from(bm, 0, Transform3D(Basis(), (b[0] + b[1]) / 2))
+	return st.commit().get_faces()
+
+func _press_tool(text: String) -> bool:
+	var stack: Array[Node] = [EditorInterface.get_base_control()]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is PopupMenu:
+			for i in n.item_count:
+				if n.get_item_text(i) == text:
+					n.index_pressed.emit(i)
+					return true
+		for c in n.get_children(true):
+			stack.append(c)
+	return false
 
 func _finish(passed: bool, data: Dictionary) -> void:
 	data["test"] = "editor"

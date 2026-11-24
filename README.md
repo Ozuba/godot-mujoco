@@ -4,13 +4,15 @@ MuJoCo as a physics co-solver for Godot 4: robots and mechanisms are MuJoCo mode
 next to Godot's own physics engine. The design is in [docs/SPEC.md](docs/SPEC.md), and decisions taken while
 implementing it are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
-**Status: milestones M1 (core), M2 (composition, editing and control), M3 (shared geometry and proxies) and M4
-(mirrors) are complete.** Models import
-from MJCF and URDF and simulate inside a `World3D`, with visuals, handles and attachments. They compose through the scene
+**Status: all milestones of SPEC §13 (M1–M6) are complete.** Models import from MJCF and URDF, as resources or as
+editable scenes, and simulate inside a `World3D`, with visuals, handles and attachments. They compose through the scene
 tree, take per-instance overrides (also as inspector properties), can be built and edited in code, and run
-per-substep controllers. World state can be saved and loaded. Static Godot geometry is shared into MuJoCo, MuJoCo bodies
-appear in Godot's physics as kinematic proxies (raycasts return their handles; Jolt and Godot Physics bodies bounce off
-them), and moving Godot bodies appear in MuJoCo as mocap mirrors. Adoption (M5) and polish (M6) remain (SPEC §13).
+per-substep controllers. World state can be saved and loaded. Static Godot geometry is shared into MuJoCo, MuJoCo
+bodies appear in Godot's physics as kinematic proxies (raycasts return their handles; Jolt and Godot Physics bodies
+bounce off them), moving Godot bodies appear in MuJoCo as mocap mirrors, and Godot rigid bodies inside a robot's
+interaction volume are adopted by MuJoCo (so it can grasp them) and handed back with their momentum. Recompiles run
+in the background, stepping can run on a worker thread, and `debug_draw` shows geoms, contacts and forces at runtime
+and in the editor.
 
 ## Pinned dependencies
 
@@ -44,7 +46,7 @@ python3 -m venv --without-pip --system-site-packages .venv      # or a normal ve
 GODOT=/path/to/Godot_v4.7.1-stable_linux.x86_64 tests/run_all.py
 ```
 
-The runner sets up both projects (models, two import passes), runs every M1 acceptance test and prints a
+The runner sets up both projects (models, two import passes), runs every acceptance test and prints a
 pass/fail table with the measured values. It needs a display for the rendering check (`DISPLAY=:0` by
 default); pass `--skip-render` to skip that check. Single tests can be run by hand:
 
@@ -69,7 +71,11 @@ $GODOT --headless --path . --fixed-fps 60 res://main.tscn -- --test=pendulum
 | `mirror_door`, `mirror_wall`, `mirror_contacts` | an `AnimatableBody3D` door pushes a MuJoCo box; a MuJoCo car is blocked by a `CharacterBody3D`; mirrors never touch shared geometry or each other |
 | `tick_order` | MuJoCo steps before Godot's physics server in the same tick, with the separate physics thread off and on |
 | `time_scale` | at `Engine.time_scale = 0.5`, MuJoCo time is exactly half of physics time over 60 s |
-| editor (`addons/mujoco_editor_test`) | SPEC §9.3 in the real editor: compiles, never steps, read-only handles, debounced recompiles, nothing generated saved |
+| editor (`addons/mujoco_editor_test`) | SPEC §9.3 in the real editor: compiles, never steps, read-only handles, debounced recompiles, pose properties, inspector, scene import, decomposition (import option, tool, undo), nothing generated saved |
+| `recompile_hitch`, `mirror_pool` | a runtime recompile happens on a worker without a frame hitch; spawned Godot bodies take pool spares without recompiling |
+| `adopt_grasp`, `adopt_exact` | the arm grasps and lifts an adopted Jolt box and releases it to Godot with its momentum; an `"exact"` tool recompiles once |
+| `perf`, `threaded` | the §11.1 performance targets; threaded stepping equals unthreaded stepping one tick later, bit for bit |
+| `decompose_import` | a box dropped into a U-shaped mesh rests inside it with `concave_collision = DECOMPOSE` (on the hull without) |
 | export | the demo exported as a `.pck` runs next to the engine binary with no source model files |
 
 ## Demo
@@ -113,15 +119,23 @@ rod.size = PackedFloat64Array([0.02, 0, 0])   # packed arrays keep double precis
   Meshes MuJoCo can't read (Collada, glTF) must be inside the project. They're converted with Godot's importers.
 - **Units and frames:** the MuJoCo world is Godot's world frame (Y up). Z-up models are rotated by
   `up_axis` (default `Z`).
+- **Editable visuals:** in the Import dock, "Import As: MuJoCo Model as Scene" turns a model file into a scene
+  (a `MujocoModel3D` root with one `MujocoAttachment3D` per body holding real `MeshInstance3D` nodes), edited like an
+  inherited glTF scene.
+- **Concave collision meshes:** MuJoCo collides with a mesh's convex hull. The import option
+  `concave_collision = Decompose` splits concave collision meshes into convex pieces; for Godot scenes (glTF, ...) the
+  advanced option `mujoco/decompose_concave_collision` does the same, and Project → Tools → "MuJoCo: Decompose
+  Concave Collision Shapes" does it to selected nodes (undoable).
 - **Settings** are under `physics/mujoco/` in Project Settings. The timestep defaults to 0.002 s, independent
   of the tick rate. The world steps in each physics tick, before user scripts and before Godot's physics
   server.
 
-## Known limitations (M1)
+## Known limitations
 
-- `visuals = SERVER` falls back to `NODES`. Height fields aren't drawn.
-- `concave_collision = DECOMPOSE` falls back to `HULL`.
+- `visuals = SERVER` falls back to `NODES`. Height fields aren't drawn as visuals.
+- Joint limit arcs aren't drawn; the `debug_draw` flags stand in for editor gizmos (DECISIONS.md D41).
 - Mesh vertex and face data of a spec element can be set but not read back (no C accessor; DECISIONS.md D22).
+- MuJoCo → Godot momentum at release is exact to ~1e-8, limited by Godot's single-precision body velocities.
 - Linux x86_64 only.
 
 ## Licences

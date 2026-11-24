@@ -11,6 +11,10 @@ void register_editor_types() {
 	GDREGISTER_INTERNAL_CLASS(MujocoImportPluginBase);
 	GDREGISTER_INTERNAL_CLASS(MujocoMJCFImportPlugin);
 	GDREGISTER_INTERNAL_CLASS(MujocoURDFImportPlugin);
+	GDREGISTER_INTERNAL_CLASS(MujocoSceneImportPluginBase);
+	GDREGISTER_INTERNAL_CLASS(MujocoScenePostImportPlugin);
+	GDREGISTER_INTERNAL_CLASS(MujocoMJCFSceneImportPlugin);
+	GDREGISTER_INTERNAL_CLASS(MujocoURDFSceneImportPlugin);
 	GDREGISTER_INTERNAL_CLASS(MujocoInspectorPlugin);
 	GDREGISTER_INTERNAL_CLASS(MujocoEditorPlugin);
 	EditorPlugins::add_by_type<MujocoEditorPlugin>();
