@@ -84,12 +84,23 @@ void MujocoModel3D::set_up_axis(int p_axis) {
 
 void MujocoModel3D::set_keyframe(const String &p_keyframe) {
 	keyframe = p_keyframe;
-	_on_model_changed();
+	if (world_state) {
+		world_state->initial_state_changed(this);
+	}
 }
 
 void MujocoModel3D::set_initial_joint_positions(const Dictionary &p_positions) {
 	initial_joint_positions = p_positions;
-	_on_model_changed();
+	if (world_state) {
+		world_state->initial_state_changed(this);
+	}
+}
+
+void MujocoModel3D::set_initial_controls(const Dictionary &p_controls) {
+	initial_controls = p_controls;
+	if (world_state) {
+		world_state->initial_state_changed(this);
+	}
 }
 
 void MujocoModel3D::set_visuals(int p_visuals) {
@@ -169,8 +180,72 @@ bool MujocoModel3D::_override_default(const String &p_key, Variant &r_value) con
 	return true;
 }
 
+// Pose and control properties (SPEC §5.2): "pose/<joint>" and "control/<actuator>". In the
+// editor they are the initial state (initial_joint_positions, initial_controls); at runtime the
+// live joint position and control.
+
+bool MujocoModel3D::_pose_control_key(const String &p_key, bool &r_pose, String &r_name) const {
+	if (p_key.begins_with("pose/")) {
+		r_pose = true;
+	} else if (p_key.begins_with("control/")) {
+		r_pose = false;
+	} else {
+		return false;
+	}
+	r_name = p_key.substr(r_pose ? 5 : 8);
+	return !r_name.is_empty();
+}
+
+bool MujocoModel3D::_initial_default(bool p_pose, const String &p_name, Variant &r_value) const {
+	const mjModel *ref = model.is_valid() ? model->get_reference_model() : nullptr;
+	if (!ref) {
+		return false;
+	}
+	int key = keyframe.is_empty() ? -1 : mj_name2id(ref, mjOBJ_KEY, keyframe.utf8().get_data());
+	if (p_pose) {
+		int j = mj_name2id(ref, mjOBJ_JOINT, p_name.utf8().get_data());
+		if (j < 0 || (ref->jnt_type[j] != mjJNT_HINGE && ref->jnt_type[j] != mjJNT_SLIDE)) {
+			return false;
+		}
+		int a = ref->jnt_qposadr[j];
+		r_value = key >= 0 ? ref->key_qpos[(int64_t)key * ref->nq + a] : ref->qpos0[a];
+	} else {
+		int u = mj_name2id(ref, mjOBJ_ACTUATOR, p_name.utf8().get_data());
+		if (u < 0) {
+			return false;
+		}
+		r_value = key >= 0 ? ref->key_ctrl[(int64_t)key * ref->nu + u] : 0.0;
+	}
+	return true;
+}
+
 bool MujocoModel3D::_get(const StringName &p_name, Variant &r_ret) const {
 	String key = p_name;
+	bool pose;
+	String name;
+	if (_pose_control_key(key, pose, name)) {
+		// Live value when compiled (in the editor, the world holds the initial state).
+		InstanceBinding *b = world_state ? world_state->binding_for(this) : nullptr;
+		if (b && world_state->d) {
+			int id = mj_name2id(b->ref, pose ? mjOBJ_JOINT : mjOBJ_ACTUATOR, name.utf8().get_data());
+			if (id >= 0) {
+				if (pose && (b->ref->jnt_type[id] == mjJNT_HINGE || b->ref->jnt_type[id] == mjJNT_SLIDE) && b->joint[id] >= 0) {
+					r_ret = world_state->d->qpos[world_state->m->jnt_qposadr[b->joint[id]]];
+					return true;
+				}
+				if (!pose && b->actuator[id] >= 0) {
+					r_ret = world_state->d->ctrl[b->actuator[id]];
+					return true;
+				}
+			}
+		}
+		const Dictionary &dict = pose ? initial_joint_positions : initial_controls;
+		if (dict.has(name)) {
+			r_ret = dict[name];
+			return true;
+		}
+		return _initial_default(pose, name, r_ret);
+	}
 	if (key.count("/") < 2) {
 		return false;
 	}
@@ -183,6 +258,23 @@ bool MujocoModel3D::_get(const StringName &p_name, Variant &r_ret) const {
 
 bool MujocoModel3D::_set(const StringName &p_name, const Variant &p_value) {
 	String key = p_name;
+	bool pose;
+	String name;
+	if (_pose_control_key(key, pose, name)) {
+		if (Engine::get_singleton()->is_editor_hint() || !world_state || !world_state->binding_for(this)) {
+			// Initial state (stored), applied without recompiling.
+			Dictionary &dict = pose ? initial_joint_positions : initial_controls;
+			dict[name] = p_value;
+			if (world_state) {
+				world_state->initial_state_changed(this);
+			}
+		} else if (pose) {
+			joint(name)->set_position(p_value);
+		} else {
+			actuator(name)->set_control(p_value);
+		}
+		return true;
+	}
 	OverrideKey k;
 	if (key.count("/") < 2 || !parse_override_key(key, k)) {
 		return false;
@@ -202,7 +294,42 @@ void MujocoModel3D::_get_property_list(List<PropertyInfo> *p_list) const {
 	if (!ref) {
 		return;
 	}
-	// Every runtime-capable attribute of every named element, shown in sections by kind and name.
+	auto user_name = [](const char *n) { return n && !(n[0] == '_' && n[1] == '_'); };
+	// pose/<joint>: hinge and slide joints, as sliders within their limits.
+	for (int64_t j = 0; j < ref->njnt; j++) {
+		const char *n = mj_id2name(ref, mjOBJ_JOINT, (int)j);
+		int type = ref->jnt_type[j];
+		if (!user_name(n) || (type != mjJNT_HINGE && type != mjJNT_SLIDE)) {
+			continue;
+		}
+		String hint;
+		if (ref->jnt_limited[j]) {
+			hint = vformat("%s,%s,0.0001", ref->jnt_range[2 * j], ref->jnt_range[2 * j + 1]);
+		} else {
+			hint = type == mjJNT_HINGE ? String("-3.14159,3.14159,0.0001,or_less,or_greater") : String("-1,1,0.0001,or_less,or_greater");
+		}
+		if (type == mjJNT_HINGE) {
+			hint += ",radians_as_degrees";
+		} else {
+			hint += ",suffix:m";
+		}
+		p_list->push_back(PropertyInfo(Variant::FLOAT, "pose/" + String::utf8(n), PROPERTY_HINT_RANGE, hint, PROPERTY_USAGE_EDITOR));
+	}
+	// control/<actuator>, within the control range when limited.
+	for (int64_t u = 0; u < ref->nu; u++) {
+		const char *n = mj_id2name(ref, mjOBJ_ACTUATOR, (int)u);
+		if (!user_name(n)) {
+			continue;
+		}
+		PropertyHint h = PROPERTY_HINT_NONE;
+		String hint;
+		if (ref->actuator_ctrllimited[u]) {
+			h = PROPERTY_HINT_RANGE;
+			hint = vformat("%s,%s,0.0001", ref->actuator_ctrlrange[2 * u], ref->actuator_ctrlrange[2 * u + 1]);
+		}
+		p_list->push_back(PropertyInfo(Variant::FLOAT, "control/" + String::utf8(n), h, hint, PROPERTY_USAGE_EDITOR));
+	}
+	// Overrides: every runtime-capable attribute of every named element, in sections by kind and name.
 	for (const RuntimeAttr &a : runtime_attrs()) {
 		int64_t count = 0;
 		switch (a.type) {
@@ -229,7 +356,7 @@ void MujocoModel3D::_get_property_list(List<PropertyInfo> *p_list) const {
 		}
 		for (int64_t i = (a.type == mjOBJ_BODY ? 1 : 0); i < count; i++) {
 			const char *n = mj_id2name(ref, a.type, (int)i);
-			if (!n || (n[0] == '_' && n[1] == '_')) {
+			if (!user_name(n)) {
 				continue; // unnamed elements have internal names
 			}
 			p_list->push_back(PropertyInfo(a.value_type, vformat("%s/%s/%s", a.kind, String::utf8(n), a.attr), PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR));
@@ -238,10 +365,20 @@ void MujocoModel3D::_get_property_list(List<PropertyInfo> *p_list) const {
 }
 
 bool MujocoModel3D::_property_can_revert(const StringName &p_name) const {
+	bool pose;
+	String name;
+	if (_pose_control_key(p_name, pose, name)) {
+		return (pose ? initial_joint_positions : initial_controls).has(name);
+	}
 	return overrides.has(String(p_name));
 }
 
 bool MujocoModel3D::_property_get_revert(const StringName &p_name, Variant &r_property) const {
+	bool pose;
+	String name;
+	if (_pose_control_key(p_name, pose, name)) {
+		return _initial_default(pose, name, r_property);
+	}
 	return _override_default(p_name, r_property);
 }
 
@@ -534,6 +671,8 @@ void MujocoModel3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_keyframe"), &MujocoModel3D::get_keyframe);
 	ClassDB::bind_method(D_METHOD("set_initial_joint_positions", "positions"), &MujocoModel3D::set_initial_joint_positions);
 	ClassDB::bind_method(D_METHOD("get_initial_joint_positions"), &MujocoModel3D::get_initial_joint_positions);
+	ClassDB::bind_method(D_METHOD("set_initial_controls", "controls"), &MujocoModel3D::set_initial_controls);
+	ClassDB::bind_method(D_METHOD("get_initial_controls"), &MujocoModel3D::get_initial_controls);
 	ClassDB::bind_method(D_METHOD("set_overrides", "overrides"), &MujocoModel3D::set_overrides);
 	ClassDB::bind_method(D_METHOD("get_overrides"), &MujocoModel3D::get_overrides);
 	ClassDB::bind_method(D_METHOD("set_visuals", "visuals"), &MujocoModel3D::set_visuals);
@@ -562,6 +701,7 @@ void MujocoModel3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "up_axis", PROPERTY_HINT_ENUM, "Z,Y"), "set_up_axis", "get_up_axis");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "keyframe"), "set_keyframe", "get_keyframe");
 	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "initial_joint_positions"), "set_initial_joint_positions", "get_initial_joint_positions");
+	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "initial_controls"), "set_initial_controls", "get_initial_controls");
 	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "overrides"), "set_overrides", "get_overrides");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "visuals", PROPERTY_HINT_ENUM, "Nodes,Server,None"), "set_visuals", "get_visuals");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "visual_groups", PROPERTY_HINT_FLAGS, "Group 0,Group 1,Group 2,Group 3,Group 4,Group 5"), "set_visual_groups", "get_visual_groups");

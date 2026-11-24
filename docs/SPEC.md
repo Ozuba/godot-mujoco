@@ -160,11 +160,14 @@ Places a model in its `World3D`'s MuJoCo world.
 | `up_axis` | enum | `Z` | The model's up axis (`Z`, `Y`). `Z` rotates the model so its +Z becomes Godot's +Y and its +X becomes Godot's -Z (forward). For a nested instance, only the difference to its parent's `up_axis` applies, because it's attached in the parent's body frame (§6.2). |
 | `overrides` | Dictionary | `{}` | `"<kind>/<name>/<attribute>" → value`, MJCF attribute names, e.g. `"joint/joint1/damping": 2.0`, `"geom/pad/friction": Vector3(1, 0.005, 0.0001)`, `"body/link3/mass": 1.2`, `"actuator/grip/kp": 300.0`. Unknown keys produce a warning naming the key. This is the storage of the override properties below. |
 | `keyframe` | String | "" | Initial state from one of this instance's own model keyframes. Nested instances choose theirs independently (§6.2). |
-| `initial_joint_positions` | Dictionary | `{}` | Joint name → value, applied after `keyframe`. |
+| `initial_joint_positions` | Dictionary | `{}` | Joint name → value, applied after `keyframe`. Storage of the `pose/` properties. |
+| `initial_controls` | Dictionary | `{}` | Actuator name → control, applied after `keyframe`. Storage of the `control/` properties. |
 | `visuals` | enum | `NODES` | `NODES`: draw the model's visual geoms as internal nodes (§8). `SERVER`: draw them straight through `RenderingServer`, for models with thousands of visual geoms. `NONE`: draw nothing (user meshes go on attachments). |
 | `visual_groups` | int (flags) | groups 0–2 | MuJoCo geom groups drawn as visuals. Menagerie models keep collision geoms in group 3. |
 | `collision_layer_override` / `collision_mask_override` | int | 0 | Non-zero replaces every geom's `contype` / `conaffinity` (§6.3). 0 keeps the model's values. |
 | `interaction_radius` | float | 0.0 | Adoption volume around the model's bodies (§7.5). 0 disables adoption for this instance. |
+
+**Pose and control properties.** `pose/<joint>` (hinge and slide joints, a slider within the joint's limits, degrees for hinges) and `control/<actuator>` (within the control range). In the editor they edit the initial state (`initial_joint_positions`, `initial_controls`), applied immediately without recompiling, so robots can be posed in the inspector. At runtime they read and write the live joint position (a teleport) and control. Both can be animated: animate `control/` to drive a robot physically, `pose/` to place it kinematically.
 
 **Override properties.** Every override key is also a property of the instance, the way `ShaderMaterial` exposes `shader_parameter/<name>`: `arm.set("joint/joint1/damping", 2.0)`, `arm.get("joint/joint1/damping")`. The inspector lists the common numeric attributes of every element of the model, in sections by kind and element name, showing the model's value until overridden, with revert buttons and undo. AnimationPlayer can animate them. Setting one writes the `overrides` dictionary; reverting removes the key. Attributes without a property (structural or rarely used ones) are set through the dictionary or `set()`.
 
@@ -399,7 +402,7 @@ With `visuals = NODES` or `SERVER`, an instance draws its model's visual geoms (
 - **`NODES` (default):** internal `MeshInstance3D` nodes (not saved with the scene), driven like attachments. They're nodes so that Godot features working on nodes (layers, visibility ranges, GI, occlusion, editor picking, other addons, node-based sensors) apply. Typical robots have tens to a few hundred visual geoms, which nodes handle easily.
 - **`SERVER`:** one `RenderingServer` instance per visual geom, with no nodes, and with transforms written in one batch per tick. For models with thousands of visual geoms. Node-based features don't see these visuals, and the inspector says so.
 - **Godot-side visuals** recorded by the importers (§5.1.1, e.g. Collada meshes from a URDF) are instantiated as scenes on internal attachments at their recorded body and pose, so they render exactly like model visuals in both modes.
-- **Overrides:** `visual_layers` (render layers) and `material_override` are instance properties *(tbd)*. Custom visuals go on attachments with `visuals = NONE`.
+- **Customizing visuals:** custom visuals go on attachments with `visuals = NONE`. In M6, importing a model as an editable scene (instance plus attachments with real mesh nodes, like a glTF scene) replaces per-instance `visual_layers` / `material_override` properties.
 
 ## 9. Editor support
 
@@ -471,7 +474,7 @@ Building the world (§6) is separate from stepping it. A future headless mode co
 | **M3 Shared geometry and proxies** | Static sharing, shape mapping, collision filtering, proxies, convex decomposition tool | A free-floating MuJoCo box dropped onto shared, decomposed level geometry rests without penetrating more than its margin. A Godot raycast hits a moving arm link and returns its `MujocoBody` handle. A Jolt ball rolled into the arm bounces off it, with the separate physics thread off and on. |
 | **M4 Mirrors** | Mocap mirrors of kinematic and non-adopted rigid Godot bodies | An `AnimatableBody3D` door pushes a free MuJoCo object. A wheeled MuJoCo robot can't drive through a Godot `CharacterBody3D`. MuJoCo reports no contacts between mirrors and shared static geoms, or between two mirrors (§6.3). |
 | **M5 Adoption** | Interaction volumes, pool, handover both ways, adoption policies | The arm grasps a Jolt `RigidBody3D` box inside its volume and lifts it; the released box comes to rest in Godot physics. Momentum is conserved across each handover within 1e-9 relative. No recompiles happen during the test. An `"exact"` convex-mesh tool recompiles once on its first adoption and never again. |
-| **M6 Polish** | Threading, debug draw, inspector plugin, performance targets (§11.1) | Threaded mode behaves identically apart from the documented extra tick of lag. Targets met on the reference machine. |
+| **M6 Polish** | Threading, debug draw, inspector plugin, import as editable scene (§14.2 #20), performance targets (§11.1) | Threaded mode behaves identically apart from the documented extra tick of lag. Targets met on the reference machine. |
 
 ## 14. Decisions and open questions
 
@@ -502,6 +505,8 @@ Deciding question 1 also fixed a revision 3 bug: runtime loading couldn't work i
 | 16 | URDF static links | Kept by default (`fuse_static` off), so link names stay addressable. | §5.1 |
 | 17 | Handle identity | One handle object per element and instance. | §5.4 |
 | 18 | Attachment offset | Stored in `offset_transform`; the node's transform is driven. | §5.3 |
+| 19 | Posing and driving robots without scripts | `pose/<joint>` and `control/<actuator>` properties: initial state in the editor, live values at runtime, animatable. | §5.2 |
+| 20 | Editable visuals | An import option producing a scene (instance plus attachments with real mesh nodes), like glTF; replaces `visual_layers`/`material_override`. Planned for M6. | §8, §13 |
 
 ### 14.3 Open
 None.

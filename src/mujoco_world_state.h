@@ -124,6 +124,9 @@ public:
 	void instance_moved(MujocoModel3D *p_node);
 	// An override of p_node changed: written to mjModel at runtime when possible (SPEC §6.5).
 	void override_changed(MujocoModel3D *p_node, const String &p_key);
+	// keyframe, initial_joint_positions or initial_controls changed: re-applied in the editor
+	// (which never steps); at runtime they take effect on reset() or when the instance is added.
+	void initial_state_changed(MujocoModel3D *p_node);
 	// The MujocoWorld node's settings changed: options are written directly, no recompile.
 	void settings_changed(bool p_needs_recompile);
 

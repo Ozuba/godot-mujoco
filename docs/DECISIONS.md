@@ -260,3 +260,15 @@ signals connect to it. `contact_monitor` registers the handle with the world, wh
 monitoring. After a recompile, contact sets restart without emitting, because body ids change. The `other`
 argument is the other body's handle; for geoms on a model's world body (e.g. a floor in the model) it is
 that instance's `body("world")` handle.
+
+### D29. Pose and control properties (§5.2, revision 5 #19)
+`pose/<joint>` (hinge and slide joints) and `control/<actuator>` are dynamic properties, like the overrides.
+- **Editor:** they edit `initial_joint_positions` and the new `initial_controls`. The world re-applies the
+  instance's initial state and forward kinematics without recompiling. Changing `keyframe` also re-applies
+  without recompiling.
+- **Runtime:** they read and write the live joint position (through the joint handle, a teleport) and control.
+  Setting the initial-state dictionaries at runtime affects the next `reset()`, not the current state.
+- **Inspector:** hinge poses use `radians_as_degrees`, within the joint range when limited; controls use the
+  control range when limited. Revert goes back to the keyframe value, or `qpos0` and 0.
+- **Animation:** AnimationPlayer tracks on `control/` drive a robot through its actuators. Tracks on `pose/`
+  place it kinematically.

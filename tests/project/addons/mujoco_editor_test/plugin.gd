@@ -69,11 +69,24 @@ func _run() -> void:
 	# Recompiles are debounced: 20 changes in quick succession give one recompile.
 	var rec0: int = world.get_stats()["recompiles"]
 	for i in 20:
-		arm.keyframe = "" if i % 2 == 0 else "home"
+		arm.set("joint/joint1/damping", 1.0 + i)
 		await get_tree().process_frame
 	await _wait(1.0)
 	r["recompiles_for_20_edits"] = int(world.get_stats()["recompiles"]) - rec0
 	ok = ok and r["recompiles_for_20_edits"] == 1
+
+	# pose/ and control/ properties set the initial state, applied without recompiling (SPEC 5.2).
+	rec0 = world.get_stats()["recompiles"]
+	arm.set("pose/joint1", 0.5)
+	arm.set("control/actuator1", 0.25)
+	await _wait(0.4)
+	r["pose_property_applied"] = absf(arm.joint("joint1").position - 0.5) < 1e-12 and arm.initial_joint_positions.get("joint1") == 0.5
+	r["control_property_stored"] = arm.initial_controls.get("actuator1") == 0.25 and absf(arm.actuator("actuator1").control - 0.25) < 1e-12
+	r["pose_property_hint"] = arm.get_property_list().filter(func(p): return p.name == "pose/joint1")[0].hint_string
+	r["recompiles_for_pose"] = int(world.get_stats()["recompiles"]) - rec0
+	ok = ok and r["pose_property_applied"] and r["control_property_stored"] and r["recompiles_for_pose"] == 0
+	arm.initial_joint_positions = {}
+	arm.initial_controls = {}
 
 	# Moving a welded instance in the editor updates its pose without recompiling.
 	rec0 = world.get_stats()["recompiles"]

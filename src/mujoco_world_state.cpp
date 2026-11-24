@@ -262,6 +262,20 @@ void MujocoWorldState::override_changed(MujocoModel3D *p_node, const String &p_k
 	}
 }
 
+void MujocoWorldState::initial_state_changed(MujocoModel3D *p_node) {
+	if (!Engine::get_singleton()->is_editor_hint()) {
+		return;
+	}
+	InstanceBinding *b = binding_for(p_node);
+	if (!b || dirty || !m) {
+		mark_dirty("initial state of " + String(p_node->get_name()));
+		return;
+	}
+	apply_initial_state(*b, p_node->get_keyframe(), true);
+	mj_forward(m, d);
+	write_back();
+}
+
 void MujocoWorldState::settings_changed(bool p_needs_recompile) {
 	if (p_needs_recompile || !m) {
 		mark_dirty("world settings");
@@ -1034,6 +1048,18 @@ void MujocoWorldState::apply_initial_state(InstanceBinding &b, const String &p_k
 			} else {
 				UtilityFunctions::push_warning(vformat("MuJoCo: initial_joint_positions['%s'] has the wrong type for its joint.", name));
 			}
+		}
+		// initial_controls (SPEC §5.2), applied after the keyframe's controls.
+		Dictionary ic = b.node->get_initial_controls();
+		Array cnames = ic.keys();
+		for (int i = 0; i < cnames.size(); i++) {
+			String name = cnames[i];
+			int ru = mj_name2id(ref, mjOBJ_ACTUATOR, name.utf8().get_data());
+			if (ru < 0 || b.actuator[ru] < 0) {
+				UtilityFunctions::push_warning(vformat("MuJoCo: initial_controls of '%s' names unknown actuator '%s'.", b.node->get_name(), name));
+				continue;
+			}
+			d->ctrl[b.actuator[ru]] = (double)ic[name];
 		}
 	}
 }

@@ -139,5 +139,10 @@ func _physics_process(_d: float) -> void:
 		check("paused_tree_stops_world", world.get_sim_time() == sim_at_pause, world.get_sim_time() - sim_at_pause)
 		get_tree().paused = false
 		damped.set("joint/hinge/range", Vector2(-0.1, 0.1))
+	if tick == 163:
+		# pose/ at runtime reads and writes the live joint position.
+		check("pose_property_live", absf(from_xml.get("pose/hinge") - from_xml.joint("hinge").position) < 1e-12)
+		from_xml.set("pose/hinge", 0.1)
+		check("pose_property_write", absf(from_xml.joint("hinge").position - 0.1) < 1e-12, from_xml.joint("hinge").position)
 	if tick == 164:
 		finish(ok, r)

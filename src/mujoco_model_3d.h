@@ -42,6 +42,7 @@ private:
 	int up_axis = UP_AXIS_Z;
 	String keyframe;
 	Dictionary initial_joint_positions;
+	Dictionary initial_controls;
 	Dictionary overrides;
 	HashMap<String, Ref<RefCounted>> handle_cache; // one handle object per element (SPEC §5.4)
 	int visuals = VISUALS_NODES;
@@ -79,6 +80,8 @@ protected:
 	template <typename T>
 	Ref<T> _handle(const String &p_name, int p_type);
 	bool _override_default(const String &p_key, Variant &r_value) const;
+	bool _pose_control_key(const String &p_key, bool &r_pose, String &r_name) const;
+	bool _initial_default(bool p_pose, const String &p_name, Variant &r_value) const;
 
 public:
 	MujocoModel3D();
@@ -92,6 +95,8 @@ public:
 	String get_keyframe() const { return keyframe; }
 	void set_initial_joint_positions(const Dictionary &p_positions);
 	Dictionary get_initial_joint_positions() const { return initial_joint_positions; }
+	void set_initial_controls(const Dictionary &p_controls);
+	Dictionary get_initial_controls() const { return initial_controls; }
 	void set_overrides(const Dictionary &p_overrides);
 	Dictionary get_overrides() const { return overrides; }
 	void set_visuals(int p_visuals);
