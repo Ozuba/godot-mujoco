@@ -161,7 +161,7 @@ def main():
     run_dir = os.path.join(work, "run")
     os.makedirs(run_dir)
     shutil.copy(pck, run_dir)
-    for lib in ("libgodot_mujoco.linux.template_debug.x86_64.so", "libmujoco.so.3.17.0"):
+    for lib in ("libgodot_mujoco.linux.template_debug.x86_64.so", "libmujoco.so.4.0.1"):
         shutil.copy(os.path.join(BIN, lib), run_dir)
     exe = os.path.join(run_dir, "demo.x86_64")
     try:

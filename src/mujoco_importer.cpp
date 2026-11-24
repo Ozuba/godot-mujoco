@@ -296,8 +296,8 @@ Error import_model_file(const String &p_source, SourceKind p_kind, const Diction
 			return ERR_FILE_UNRECOGNIZED;
 		}
 		spec = mj_parseXML(ctx.source_abs.utf8().get_data(), nullptr, err, sizeof(err));
-		// mjStringVec is a std::vector<std::string> from MuJoCo's own C++ runtime, which needn't
-		// match ours (DECISIONS.md D14), so includes are listed with a scan of our own.
+		// mju_getXMLDependencies fills a std::vector<std::string> across the library boundary,
+		// which isn't safe (DECISIONS.md D14), so includes are listed with a scan of our own.
 		PackedStringArray includes;
 		list_includes(ctx.source_abs, includes, 0);
 		for (const String &inc : includes) {
@@ -421,6 +421,12 @@ Error import_model_file(const String &p_source, SourceKind p_kind, const Diction
 			if (!file.is_empty()) {
 				String key = add_file(ctx, resolve_path(ctx, file, texturedir, strip), "textures");
 				mjs_setString(t->file, key.utf8().get_data());
+			}
+			for (int i = 0; const char *cf = mjs_getInStringVec(t->cubefiles, i); i++) {
+				if (cf[0] && ctx.error.is_empty()) {
+					String key = add_file(ctx, resolve_path(ctx, String::utf8(cf), texturedir, strip), "textures");
+					mjs_setInStringVec(t->cubefiles, i, key.utf8().get_data());
+				}
 			}
 		}
 		for (mjsElement *e = mjs_firstElement(spec, mjOBJ_HFIELD); e && ctx.error.is_empty(); e = mjs_nextElement(spec, e)) {

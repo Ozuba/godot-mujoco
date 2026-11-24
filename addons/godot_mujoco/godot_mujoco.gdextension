@@ -8,5 +8,5 @@ linux.debug.x86_64 = "res://addons/godot_mujoco/bin/libgodot_mujoco.linux.templa
 linux.release.x86_64 = "res://addons/godot_mujoco/bin/libgodot_mujoco.linux.template_release.x86_64.so"
 
 [dependencies]
-linux.debug.x86_64 = { "res://addons/godot_mujoco/bin/libmujoco.so.3.17.0" : "" }
-linux.release.x86_64 = { "res://addons/godot_mujoco/bin/libmujoco.so.3.17.0" : "" }
+linux.debug.x86_64 = { "res://addons/godot_mujoco/bin/libmujoco.so.4.0.1" : "" }
+linux.release.x86_64 = { "res://addons/godot_mujoco/bin/libmujoco.so.4.0.1" : "" }

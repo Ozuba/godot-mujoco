@@ -46,6 +46,9 @@ using namespace godot_mujoco;
 
 static void initialize_godot_mujoco(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
+		if (mj_version() != mjVERSION_HEADER) {
+			UtilityFunctions::push_error(vformat("godot_mujoco was built for MuJoCo %d but loaded libmujoco %s; rebuild the extension.", mjVERSION_HEADER, mj_versionString()));
+		}
 		install_mujoco_log_handlers();
 		GDREGISTER_INTERNAL_CLASS(MujocoServer);
 		GDREGISTER_CLASS(MujocoModel);

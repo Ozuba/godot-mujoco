@@ -14,7 +14,7 @@ mirrors and adoption are later milestones (SPEC §13).
 |---|---|---|
 | Godot | 4.7 (tested with 4.7.1) | |
 | godot-cpp | 10.0.0-stable | built with `GODOTCPP_API_VERSION=4.7` |
-| MuJoCo | 3.17.0 | official Linux x86_64 release, shipped in `addons/godot_mujoco/bin/` |
+| MuJoCo | 4.0.1 | official Linux x86_64 release, shipped in `addons/godot_mujoco/bin/` |
 | MuJoCo Menagerie | commit `eea4c74` | test models only (Franka Panda, Unitree Go2) |
 
 ## Build from a clean checkout (Linux x86_64)
@@ -28,7 +28,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target godot_mujoco -j8    # -> addons/godot_mujoco/bin/
 ```
 
-The build writes `libgodot_mujoco.linux.template_debug.x86_64.so`, and copies `libmujoco.so.3.17.0` and
+The build writes `libgodot_mujoco.linux.template_debug.x86_64.so`, and copies `libmujoco.so.4.0.1` and
 MuJoCo's licence next to it. `addons/godot_mujoco/` is the addon as users install it: copy or link it
 into a project's `addons/` folder. The importers register themselves; there is no plugin to enable.
 
@@ -36,7 +36,7 @@ into a project's `addons/` folder. The importers register themselves; there is n
 
 ```sh
 python3 -m venv --without-pip --system-site-packages .venv      # or a normal venv with numpy
-.venv/bin/python -m pip install mujoco==3.17.0                  # official bindings, for the reference run
+.venv/bin/python -m pip install mujoco-core==4.0.1                 # official bindings, for the reference run
 GODOT=/path/to/Godot_v4.7.1-stable_linux.x86_64 tests/run_all.py
 ```
 

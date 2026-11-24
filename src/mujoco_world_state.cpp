@@ -213,9 +213,14 @@ static void prefix_asset_files(mjSpec *s, const std::string &prefix) {
 		prefix_string(mjs_asSkin(e)->file, prefix);
 	}
 	for (mjsElement *e = mjs_firstElement(s, mjOBJ_TEXTURE); e; e = mjs_nextElement(s, e)) {
-		// cubefiles (separate files per cube face) aren't supported: mjStringVec can't be used
-		// across MuJoCo's C++ runtime (DECISIONS.md D14).
-		prefix_string(mjs_asTexture(e)->file, prefix);
+		mjsTexture *t = mjs_asTexture(e);
+		prefix_string(t->file, prefix);
+		// mjStringVec is only touched through MuJoCo's C accessors (DECISIONS.md D14).
+		for (int i = 0; const char *cf = mjs_getInStringVec(t->cubefiles, i); i++) {
+			if (cf[0]) {
+				mjs_setInStringVec(t->cubefiles, i, (prefix + cf).c_str());
+			}
+		}
 	}
 }
 

@@ -6,11 +6,18 @@ Each entry names the spec section. Entries marked **(user)** were decided by the
 ## Dependencies
 
 ### D1. Pinned versions (§11.3)
-- **MuJoCo 3.17.0**, the last 3.x release. MuJoCo 4.0 was out when M1 started, but the spec says 3.x.
-  Moving to 4.x is a separate decision because the `mjSpec` API changes between releases.
+- **MuJoCo 4.0.1** (since revision 5 of the spec; M1 was first built on 3.17.0, the last 3.x release).
+  4.0.1 adds `mjs_getInStringVec`, which removes the main limitation of D14. None of 4.0's breaking
+  changes touch the APIs used here (attach, VFS, keyframes, mjSpec editing). It also fixes a sparse-solver bug in 4.0.0.
+  Binding the M2 spec-editing classes (§5.6) to 3.x would only have meant migrating them again. All M1 tests gave
+  identical numbers on 3.17.0 and 4.0.1.
+  The extension refuses to run silently against a different `libmujoco`: it checks `mj_version()` against the
+  headers it was built with, and the MuJoCo version is a compile definition so a bump rebuilds everything.
+  (A first rebuild after the bump reused objects compiled against the 3.17 headers and gave garbage; that is
+  what the compile definition prevents.)
 - **godot-cpp 10.0.0-stable**, built with `GODOTCPP_API_VERSION=4.7`, using the `extension_api-4-7.json`
   bundled with godot-cpp. Godot 4.7.1 is a patch release with the same extension API.
-- MuJoCo 3.17 uses 64-bit `mjtSize` for model sizes (`nq`, `nbody`, ...). The code uses `int64_t` for them.
+- MuJoCo uses 64-bit `mjtSize` for model sizes (`nq`, `nbody`, ...). The code uses `int64_t` for them.
 
 ## Stepping
 
@@ -96,16 +103,12 @@ MuJoCo's default integrator is Euler and the world's is `IMPLICITFAST`.
 
 ## Import (stages 2 and 3)
 
-### D14. `mjStringVec` can't cross into MuJoCo's binary (§5.1, §6.1)
+### D14. `mjStringVec` across the library boundary (§5.1, §6.1)
 `mjStringVec` is a `std::vector<std::string>`. The official MuJoCo binary and this extension don't share a
-C++ runtime layout, so reading one that MuJoCo filled crashes (`mju_getXMLDependencies` did).
-Consequences:
-- the import log lists `<include>` files with its own scan instead of `mju_getXMLDependencies`;
-- textures defined by separate per-face files (`cubefiles`) aren't supported. Single-file cube textures
-  and skyboxes are.
-
-A later milestone can lift this by building MuJoCo from source with the same toolchain, or once MuJoCo
-gains C accessors for string vectors.
+C++ runtime layout, so touching one directly crashes (`mju_getXMLDependencies` did, on 3.17). String vectors are only
+read and written through MuJoCo's C accessors, `mjs_getInStringVec` (new in 4.0.1) and `mjs_setInStringVec`.
+`mju_getXMLDependencies` fills a vector we would have to allocate, so the import log lists `<include>` files with its
+own scan. Per-face cube textures (`cubefiles`) are supported again since the 4.0.1 pin.
 
 ### D15. URDF collision geoms go to group 3 (§5.1.1, §5.2)
 MuJoCo's URDF reader puts `<collision>` geoms in group 0 and `<visual>` geoms in group 1. With the default

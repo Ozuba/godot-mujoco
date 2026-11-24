@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fetches pinned third-party dependencies into thirdparty/. Idempotent.
 #   godot-cpp   10.0.0-stable (bindings generated from Godot 4.7.1's extension_api.json)
-#   MuJoCo      3.17.0 official Linux x86_64 release
+#   MuJoCo      4.0.1 official Linux x86_64 release
 #   Menagerie   pinned commit, only the Franka Panda and Unitree Go2 directories
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,7 +9,7 @@ cd "$HERE"
 
 GODOT_CPP_TAG="10.0.0-stable"
 GODOT_CPP_COMMIT="507ed9d840c01a3c5b2a39af8bb4000bfac30bf5"
-MUJOCO_VERSION="3.17.0"
+MUJOCO_VERSION="4.0.1"
 MENAGERIE_COMMIT="eea4c7431b63da8278b0ff31638e0b0e941cec0e"
 
 # --- godot-cpp ---------------------------------------------------------------
