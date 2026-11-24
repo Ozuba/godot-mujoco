@@ -449,13 +449,16 @@ static bool scatter(mjtNum *dst, const std::vector<int> &map, const PackedFloat6
 PackedFloat64Array MujocoModel3D::get_qpos() {
 	InstanceBinding *b = get_binding();
 	ERR_FAIL_NULL_V(b, PackedFloat64Array());
-	return gather(world_state->d->qpos, b->qpos);
+	return gather(world_state->data_for_caller()->qpos, b->qpos);
 }
 
 void MujocoModel3D::set_qpos(const PackedFloat64Array &p_values) {
 	InstanceBinding *b = get_binding();
 	ERR_FAIL_NULL(b);
-	if (_check_runtime_write("set_qpos") && scatter(world_state->d->qpos, b->qpos, p_values, "set_qpos")) {
+	if (_check_runtime_write("set_qpos")) {
+		world_state->begin_state_write();
+	}
+	if (_check_runtime_write("set_qpos") && scatter(world_state->data_for_caller()->qpos, b->qpos, p_values, "set_qpos")) {
 		world_state->forward();
 	}
 }
@@ -463,13 +466,16 @@ void MujocoModel3D::set_qpos(const PackedFloat64Array &p_values) {
 PackedFloat64Array MujocoModel3D::get_qvel() {
 	InstanceBinding *b = get_binding();
 	ERR_FAIL_NULL_V(b, PackedFloat64Array());
-	return gather(world_state->d->qvel, b->dof);
+	return gather(world_state->data_for_caller()->qvel, b->dof);
 }
 
 void MujocoModel3D::set_qvel(const PackedFloat64Array &p_values) {
 	InstanceBinding *b = get_binding();
 	ERR_FAIL_NULL(b);
-	if (_check_runtime_write("set_qvel") && scatter(world_state->d->qvel, b->dof, p_values, "set_qvel")) {
+	if (_check_runtime_write("set_qvel")) {
+		world_state->begin_state_write();
+	}
+	if (_check_runtime_write("set_qvel") && scatter(world_state->data_for_caller()->qvel, b->dof, p_values, "set_qvel")) {
 		world_state->forward();
 	}
 }
@@ -477,21 +483,27 @@ void MujocoModel3D::set_qvel(const PackedFloat64Array &p_values) {
 PackedFloat64Array MujocoModel3D::get_ctrl() {
 	InstanceBinding *b = get_binding();
 	ERR_FAIL_NULL_V(b, PackedFloat64Array());
-	return gather(world_state->d->ctrl, b->actuator);
+	return gather(world_state->data_for_caller()->ctrl, b->actuator);
 }
 
 void MujocoModel3D::set_ctrl(const PackedFloat64Array &p_values) {
 	InstanceBinding *b = get_binding();
 	ERR_FAIL_NULL(b);
 	if (_check_runtime_write("set_ctrl")) {
-		scatter(world_state->d->ctrl, b->actuator, p_values, "set_ctrl");
+		ERR_FAIL_COND_MSG((size_t)p_values.size() != b->actuator.size(), vformat("MujocoModel3D.set_ctrl: expected %d values, got %d.", (int64_t)b->actuator.size(), p_values.size()));
+		mjData *dd = world_state->data_for_caller();
+		for (size_t i = 0; i < b->actuator.size(); i++) {
+			if (b->actuator[i] >= 0) {
+				world_state->write_ctrl(dd, b->actuator[i], p_values[i]);
+			}
+		}
 	}
 }
 
 PackedFloat64Array MujocoModel3D::get_sensordata() {
 	InstanceBinding *b = get_binding();
 	ERR_FAIL_NULL_V(b, PackedFloat64Array());
-	return gather(world_state->d->sensordata, b->sensordata);
+	return gather(world_state->data_for_caller()->sensordata, b->sensordata);
 }
 
 void MujocoModel3D::reset(const String &p_keyframe) {
@@ -500,6 +512,7 @@ void MujocoModel3D::reset(const String &p_keyframe) {
 	if (!_check_runtime_write("reset")) {
 		return;
 	}
+	world_state->begin_state_write();
 	world_state->apply_initial_state(*b, p_keyframe.is_empty() ? keyframe : p_keyframe, true);
 	for (int w : b->dof) {
 		world_state->d->qvel[w] = 0.0;
@@ -516,6 +529,7 @@ void MujocoModel3D::teleport(const Transform3D &p_transform) {
 	if (!_check_runtime_write("teleport")) {
 		return;
 	}
+	world_state->begin_state_write();
 	ERR_FAIL_COND_MSG(b->parent >= 0, "MujocoModel3D.teleport: a nested instance moves with its parent; move its attachment instead.");
 	_writing_transform = true;
 	set_global_transform(p_transform);

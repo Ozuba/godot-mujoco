@@ -20,4 +20,7 @@ for model in franka_emika_panda unitree_go2; do
   done
   cp "$src/LICENSE" "$dst/LICENSE"
 done
+# MuJoCo's humanoid (performance test).
+mkdir -p "$PROJECT/models/humanoid"
+cp "$ROOT/thirdparty/models/humanoid.xml" "$PROJECT/models/humanoid/humanoid.mjcf"
 echo "models linked into $PROJECT/models/menagerie"

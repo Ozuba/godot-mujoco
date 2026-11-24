@@ -432,3 +432,33 @@ Measured: 10 spawned bodies in one frame cost a 1.1 ms frame, with 0 recompiles.
 - **Test lesson:** a body adopted next to static geometry that's still compiling in the background falls through where
   that geometry will be. Level geometry normally exists first. The grasp test waits for the pedestal's recompile before
   placing the box.
+
+## M6 (polish)
+
+### D39. Performance (§11.1)
+Measured headless on the reference machine, median over 600 ticks at 60 Hz with 2 ms substeps:
+
+| Scenario | Median tick | Target |
+|---|---|---|
+| Panda (9 dofs) + 50 shared boxes | 183 µs | 500 µs |
+| MuJoCo's `humanoid.xml` (27 dofs) on a 64×64 height map | 306 µs | 2 ms |
+| Sync (write-back, proxies, contact signals) | 1–3 µs per 10 bodies | 0.1 ms |
+
+`get_stats()` reports `step_time_usec`, `sync_time_usec` and `tick_time_usec`. The spec asks for a "30-joint humanoid".
+MuJoCo's humanoid has 21 hinges plus a free root (27 dofs) and is fetched at the pinned version (`thirdparty/fetch.sh`);
+the target is met with a factor of 6 to spare.
+
+### D40. Threaded stepping (§7.6)
+- **Double buffer:** the worker steps `d_back`, and the main thread and handles read `d`.
+- **Each tick:** the main thread waits for the step in flight; replays the controls and forces written since onto `d_back`;
+  prepares the next step there (pending mirrors, welded moves, adoption, gravity, mirror poses); copies `d_back` into `d`;
+  writes back; then starts the next step.
+- **Writes:**
+  - controls and applied forces go to `d` and a write log, so writing controls every tick never blocks;
+  - state writes (teleports, `set_qpos`, `load_state`, `reset`) wait for the step and continue from the latest state;
+  - `mjModel` writes (overrides, geom setters) wait for the step.
+- **Controllers** run on the worker and see the stepping data through a thread-local pointer, so handle reads inside
+  `_substep` are exact. They run there only if every controller is `thread_safe`; otherwise the world steps on the
+  physics thread and warns once, naming them.
+- **Measured** (`tests/threaded`): the threaded trajectory equals the unthreaded one one tick later, bit for bit. The
+  main thread's cost per tick fell from ~260 µs to ~60 µs for the Go2; most of the 60 µs is the `mj_copyData`.

@@ -77,7 +77,7 @@ bool MujocoHandle::resolve(Resolved &r, bool p_error) const {
 	r.w = w;
 	r.b = b;
 	r.m = w->m;
-	r.d = w->d;
+	r.d = w->data_for_caller(); // the stepping data inside a controller (SPEC §7.6)
 	r.id = cached_id;
 	r.ref_id = cached_ref_id;
 	return true;
@@ -132,6 +132,7 @@ Transform3D MujocoBody::get_global_transform() const {
 
 void MujocoBody::set_global_transform(const Transform3D &p_transform) {
 	RESOLVE_W_OR();
+	r.w->begin_state_write();
 	int j = _free_joint(r);
 	ERR_FAIL_COND_MSG(j < 0, vformat("MujocoBody '%s': global_transform is writable only for free bodies.", name));
 	Frame f = Frame::from_transform(p_transform);
@@ -150,6 +151,7 @@ Vector3 MujocoBody::get_linear_velocity() const {
 
 void MujocoBody::set_linear_velocity(const Vector3 &p_velocity) {
 	RESOLVE_W_OR();
+	r.w->begin_state_write();
 	int j = _free_joint(r);
 	ERR_FAIL_COND_MSG(j < 0, vformat("MujocoBody '%s': linear_velocity is writable only for free bodies.", name));
 	vec_to_mj(p_velocity, r.d->qvel + r.m->jnt_dofadr[j]);
@@ -165,6 +167,7 @@ Vector3 MujocoBody::get_angular_velocity() const {
 
 void MujocoBody::set_angular_velocity(const Vector3 &p_velocity) {
 	RESOLVE_W_OR();
+	r.w->begin_state_write();
 	int j = _free_joint(r);
 	ERR_FAIL_COND_MSG(j < 0, vformat("MujocoBody '%s': angular_velocity is writable only for free bodies.", name));
 	// Free joint angular velocity is in the body frame.
@@ -191,15 +194,17 @@ void MujocoBody::apply_force(const Vector3 &p_force, const Vector3 &p_position) 
 	vec_to_mj(p_position, p);
 	mju_sub3(arm, p, r.d->xipos + 3 * r.id);
 	mju_cross(t, arm, f);
-	mju_addTo3(x, f);
-	mju_addTo3(x + 3, t);
+	mjtNum wrench[6] = { f[0], f[1], f[2], t[0], t[1], t[2] };
+	(void)x;
+	r.w->add_xfrc(r.d, r.id, wrench);
 }
 
 void MujocoBody::apply_torque(const Vector3 &p_torque) {
 	RESOLVE_W_OR();
 	mjtNum t[3];
 	vec_to_mj(p_torque, t);
-	mju_addTo3(r.d->xfrc_applied + 6 * r.id + 3, t);
+	mjtNum wrench[6] = { 0, 0, 0, t[0], t[1], t[2] };
+	r.w->add_xfrc(r.d, r.id, wrench);
 }
 
 TypedArray<Dictionary> MujocoBody::get_contacts() const {
@@ -398,6 +403,7 @@ Variant MujocoJoint::get_position() const {
 
 void MujocoJoint::set_position(const Variant &p_value) {
 	RESOLVE_W_OR();
+	r.w->begin_state_write();
 	mjtNum *q = r.d->qpos + r.m->jnt_qposadr[r.id];
 	switch (r.m->jnt_type[r.id]) {
 		case mjJNT_FREE: {
@@ -440,6 +446,7 @@ Variant MujocoJoint::get_velocity() const {
 
 void MujocoJoint::set_velocity(const Variant &p_value) {
 	RESOLVE_W_OR();
+	r.w->begin_state_write();
 	mjtNum *v = r.d->qvel + r.m->jnt_dofadr[r.id];
 	switch (r.m->jnt_type[r.id]) {
 		case mjJNT_FREE: {
@@ -534,7 +541,7 @@ double MujocoActuator::get_control() const {
 
 void MujocoActuator::set_control(double p_value) {
 	RESOLVE_W_OR();
-	r.d->ctrl[r.id] = p_value;
+	r.w->write_ctrl(r.d, r.id, p_value);
 }
 
 Vector2 MujocoActuator::get_control_range() const {
@@ -611,6 +618,7 @@ Vector3 MujocoGeom::get_friction() const {
 
 void MujocoGeom::set_friction(const Vector3 &p_friction) {
 	RESOLVE_W_OR();
+	r.w->wait_for_model_write();
 	vec_to_mj(p_friction, r.w->m->geom_friction + 3 * r.id);
 }
 
@@ -621,6 +629,7 @@ int MujocoGeom::get_collision_layer() const {
 
 void MujocoGeom::set_collision_layer(int p_layer) {
 	RESOLVE_W_OR();
+	r.w->wait_for_model_write();
 	r.w->m->geom_contype[r.id] = p_layer;
 	refresh_body_collision(r.w->m, r.w->m->geom_bodyid[r.id]);
 }
@@ -632,6 +641,7 @@ int MujocoGeom::get_collision_mask() const {
 
 void MujocoGeom::set_collision_mask(int p_mask) {
 	RESOLVE_W_OR();
+	r.w->wait_for_model_write();
 	r.w->m->geom_conaffinity[r.id] = p_mask;
 	refresh_body_collision(r.w->m, r.w->m->geom_bodyid[r.id]);
 }

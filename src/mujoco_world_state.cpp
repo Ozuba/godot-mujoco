@@ -52,6 +52,7 @@ static const char *S_ADOPTABLE = "physics/mujoco/adoptable_layers";
 static const char *S_ADOPTION_POOL = "physics/mujoco/adoption_pool";
 static const char *S_RELEASE_SPEED = "physics/mujoco/release_speed";
 static const char *S_RELEASE_TICKS = "physics/mujoco/release_ticks";
+static const char *S_THREADED = "physics/mujoco/threaded";
 
 static Dictionary default_adoption_pool() {
 	Dictionary d;
@@ -109,6 +110,7 @@ void WorldSettings::register_project_settings() {
 	add_setting(S_ADOPTION_POOL, default_adoption_pool(), Variant::DICTIONARY);
 	add_setting(S_RELEASE_SPEED, 0.05, Variant::FLOAT, PROPERTY_HINT_RANGE, "0,10,0.001,or_greater,suffix:m/s");
 	add_setting(S_RELEASE_TICKS, 30, Variant::INT, PROPERTY_HINT_RANGE, "1,600,1,or_greater");
+	add_setting(S_THREADED, false, Variant::BOOL);
 }
 
 WorldSettings WorldSettings::from_project_settings() {
@@ -134,6 +136,7 @@ WorldSettings WorldSettings::from_project_settings() {
 	s.adoption_pool = ps->get_setting(S_ADOPTION_POOL, default_adoption_pool());
 	s.release_speed = ps->get_setting(S_RELEASE_SPEED, 0.05);
 	s.release_ticks = ps->get_setting(S_RELEASE_TICKS, 30);
+	s.threaded = ps->get_setting(S_THREADED, false);
 	double g = ps->get_setting("physics/3d/default_gravity", 9.8);
 	Vector3 gv = ps->get_setting("physics/3d/default_gravity_vector", Vector3(0, -1, 0));
 	s.gravity = gv * g;
@@ -153,12 +156,17 @@ void WorldSettings::write_options(mjOption &o) const {
 // ---------------------------------------------------------------------------------------------
 // Controller callback (SPEC §5.7)
 
-static thread_local MujocoWorldState *g_stepping = nullptr;
+thread_local MujocoWorldState *g_stepping = nullptr;
+thread_local mjData *g_step_data = nullptr; // the data being stepped on this thread
 
 static void control_callback(const mjModel *m, mjData *d) {
-	if (g_stepping && g_stepping->m == m && g_stepping->d == d) {
+	if (g_stepping && g_stepping->m == m && g_step_data == d) {
 		g_stepping->run_controllers();
 	}
+}
+
+mjData *MujocoWorldState::data_for_caller() const {
+	return (g_stepping == this && g_step_data) ? g_step_data : d;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -192,6 +200,7 @@ MujocoWorldState::MujocoWorldState() {
 }
 
 MujocoWorldState::~MujocoWorldState() {
+	wait_step();
 	_wait_compile();
 	_free_garbage();
 	if (job.m) {
@@ -223,6 +232,13 @@ MujocoWorldState::~MujocoWorldState() {
 }
 
 void MujocoWorldState::_free_compiled(bool p_defer) {
+	wait_step();
+	write_log.clear();
+	state_dirty = false;
+	if (d_back) {
+		p_defer ? garbage_data.push_back(d_back) : mj_deleteData(d_back);
+		d_back = nullptr;
+	}
 	_free_proxies();
 	if (d) {
 		p_defer ? garbage_data.push_back(d) : mj_deleteData(d);
@@ -351,6 +367,7 @@ void MujocoWorldState::override_changed(MujocoModel3D *p_node, const String &p_k
 		return;
 	}
 	Variant value = p_node->get_overrides().get(p_key, Variant());
+	wait_for_model_write();
 	String err = a->set(m, ids[rid], value);
 	if (!err.is_empty()) {
 		UtilityFunctions::push_warning(vformat("MuJoCo: override '%s' of '%s': %s.", p_key, p_node->get_name(), err));
@@ -1004,6 +1021,7 @@ void MujocoWorldState::_build_instances(CompileJob &p_job) {
 // Swaps in the compiled build (main thread, at the start of a tick), carrying the state over.
 void MujocoWorldState::_finish_compile() {
 	_wait_compile();
+	sync_threaded(); // the old model's latest state is carried over
 	job.active = false;
 	bool editor = job.editor;
 	String reason = job.reason;
@@ -1514,18 +1532,39 @@ void MujocoWorldState::_apply_moves(bool p_editor) {
 }
 
 void MujocoWorldState::forward() {
-	if (m && d && !in_step) {
+	if (m && d && !in_step && !g_step_data) {
 		mj_forward(m, d);
+		if (d_back && state_dirty) {
+			// A state write from the main thread (threaded mode): the simulation continues from it.
+			wait_step();
+			mj_copyData(d_back, m, d);
+			state_dirty = false;
+		}
 	}
 }
 
 void MujocoWorldState::physics_tick(double p_delta) {
+	uint64_t t_tick = Time::get_singleton()->get_ticks_usec();
+	_physics_tick(p_delta);
+	last_tick_usec = (double)(Time::get_singleton()->get_ticks_usec() - t_tick);
+}
+
+void MujocoWorldState::_physics_tick(double p_delta) {
 	poll_static();
 	if (!ensure_compiled()) {
 		return;
 	}
 	if (settings.step_mode != 0 || !_should_step()) {
 		return;
+	}
+	if (_use_threaded()) {
+		_threaded_tick(p_delta);
+		return;
+	}
+	if (d_back) {
+		sync_threaded(); // threaded stepping turned off: continue from the latest state
+		mj_deleteData(d_back);
+		d_back = nullptr;
 	}
 	_process_pending_mirrors();
 	_apply_moves(false);
@@ -1570,14 +1609,17 @@ void MujocoWorldState::_advance(int p_substeps) {
 	uint64_t t0 = Time::get_singleton()->get_ticks_usec();
 	in_step = true;
 	MujocoWorldState *prev = g_stepping;
+	mjData *prev_data = g_step_data;
 	g_stepping = this;
+	g_step_data = d;
 	_read_mirrors();
 	for (int i = 0; i < p_substeps; i++) {
-		_place_mirrors(i * m->opt.timestep);
+		_place_mirrors(d, i * m->opt.timestep);
 		mj_step(m, d);
 	}
-	_place_mirrors(p_substeps * m->opt.timestep);
+	_place_mirrors(d, p_substeps * m->opt.timestep);
 	g_stepping = prev;
+	g_step_data = prev_data;
 	in_step = false;
 	if (constants_pending) {
 		constants_pending = false;
@@ -1597,8 +1639,10 @@ void MujocoWorldState::_advance(int p_substeps) {
 	last_substeps = p_substeps;
 	substeps_total += p_substeps;
 
+	uint64_t t_sync = Time::get_singleton()->get_ticks_usec();
 	write_back();
 	_update_contacts();
+	last_sync_usec = (double)(Time::get_singleton()->get_ticks_usec() - t_sync);
 	if (world_node) {
 		world_node->emit_signal("stepped", d->time);
 	}
@@ -1924,6 +1968,7 @@ struct StateHeader {
 PackedByteArray MujocoWorldState::save_state() {
 	PackedByteArray out;
 	ERR_FAIL_COND_V_MSG(!ensure_compiled(true), out, "save_state: the MuJoCo world isn't compiled.");
+	sync_threaded();
 	int n = mj_stateSize(m, mjSTATE_INTEGRATION);
 	StateHeader h{ STATE_MAGIC, STATE_VERSION, _signature(), accumulator, substeps_total, ticks, n };
 	out.resize(sizeof(StateHeader) + sizeof(mjtNum) * n);
@@ -1942,11 +1987,12 @@ Error MujocoWorldState::load_state(const PackedByteArray &p_state) {
 	int n = mj_stateSize(m, mjSTATE_INTEGRATION);
 	ERR_FAIL_COND_V_MSG(h.nstate != n || p_state.size() != (int64_t)(sizeof(h) + sizeof(mjtNum) * n), ERR_INVALID_DATA,
 			"load_state: the state belongs to a different compiled world.");
+	begin_state_write();
 	mj_setState(m, d, (const mjtNum *)(p_state.ptr() + sizeof(h)), mjSTATE_INTEGRATION);
 	accumulator = h.accumulator;
 	substeps_total = h.substeps_total;
 	ticks = h.ticks;
-	mj_forward(m, d);
+	forward();
 	write_back();
 	return OK;
 }
@@ -1958,6 +2004,8 @@ Dictionary MujocoWorldState::get_stats() const {
 	s["substeps"] = last_substeps;
 	s["substeps_total"] = substeps_total;
 	s["step_time_usec"] = last_step_usec;
+	s["sync_time_usec"] = last_sync_usec;
+	s["tick_time_usec"] = last_tick_usec;
 	s["compile_time_msec"] = last_compile_msec;
 	s["recompiles"] = recompiles;
 	s["background_compiles"] = background_compiles;

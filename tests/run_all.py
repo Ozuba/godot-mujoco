@@ -239,6 +239,16 @@ def main():
     add("M5 exact tool recompiles once, never again", r, "recompiles: first adoption %s, again %s, identical tool %s; momentum error %.1e" % (
         r.get("first_adoption_recompiles_once"), r.get("second_adoption_no_recompile"), r.get("identical_shapes_reuse_slot"), r.get("momentum_exact_slot", 1)) if "first_adoption_recompiles_once" in r else "")
 
+    # ---- M6 performance and threading -------------------------------------------------------
+    ra = run_test("perf", ["--scene=arm"])
+    rh = run_test("perf", ["--scene=humanoid"])
+    ra["passed"] = ra.get("passed") and rh.get("passed")
+    add("M6 performance targets (SPEC 11.1)", ra, "arm + %s shared geoms: %.0f us/tick median (target 500); humanoid (%s dofs) on terrain: %.0f us (target 2000); sync %.1f us per 10 bodies (target 100)" % (
+        ra.get("shared_geoms"), ra.get("median_tick_us", 0), rh.get("nv"), rh.get("median_tick_us", 0), max(ra.get("sync_us_per_10_bodies", 0), rh.get("sync_us_per_10_bodies", 0))) if "median_tick_us" in ra and "median_tick_us" in rh else "")
+    r = run_test("threaded")
+    add("M6 threaded stepping = unthreaded + 1 tick lag", r, "bit identical with one tick of lag: %s (max diff %s); main-thread tick %.0f us threaded vs %.0f us" % (
+        r.get("identical_with_one_tick_lag"), r.get("max_diff"), r.get("median_main_thread_tick_us_threaded", 0), r.get("median_main_thread_tick_us_unthreaded", 0)) if "max_diff" in r else "")
+
     out = os.path.join(work, "editor.json")
     code, log = godot(["--headless", "-e", "--path", PROJECT, "--audio-driver", "Dummy", "--", "--editor-test=" + out], timeout=120)
     r = result_line(log) or {"passed": False, "error": "no result (exit %d)" % code}

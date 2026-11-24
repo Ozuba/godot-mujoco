@@ -95,6 +95,8 @@ public:
 	double get_release_speed() const { return values.release_speed; }
 	void set_release_ticks(int64_t p_v);
 	int64_t get_release_ticks() const { return values.release_ticks; }
+	void set_threaded(bool p_v);
+	bool get_threaded() const { return values.threaded; }
 	bool adopt(Node *p_body);
 	void release(Node *p_body);
 	Array get_adopted_bodies() const;

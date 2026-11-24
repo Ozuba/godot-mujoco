@@ -54,6 +54,7 @@ struct WorldSettings {
 	int64_t adoptable_layers = 1;
 	Dictionary adoption_pool; // primitive type name -> spare count (SPEC §7.5)
 	double release_speed = 0.05;
+	bool threaded = false; // SPEC §7.6
 	int64_t release_ticks = 30;
 	bool background_recompile = true;
 
@@ -126,7 +127,9 @@ public:
 	int64_t substeps_total = 0;
 	int64_t ticks = 0;
 	int last_substeps = 0;
-	double last_step_usec = 0.0;
+	double last_step_usec = 0.0; // the substeps (mj_step) of the last tick
+	double last_sync_usec = 0.0; // write-back, proxies, contacts of the last tick
+	double last_tick_usec = 0.0; // the whole tick, including adoption and mirrors
 	double last_compile_msec = 0.0;
 	int64_t recompiles = 0;
 	bool warned_short_tick = false;
@@ -242,6 +245,20 @@ public:
 	bool warned_pool_empty = false;
 	int64_t pool_assignments = 0;
 
+	// Threaded stepping (SPEC §7.6): the worker steps d_back while the main thread and handles read d
+	// (the latest results, one tick older). Controls and forces written meanwhile are logged and
+	// replayed onto d_back at the next tick; state writes synchronize.
+	mjData *d_back = nullptr;
+	std::thread step_thread;
+	struct WriteOp {
+		int kind; // 0: ctrl = v[0], 1: xfrc_applied += v[0..5]
+		int index;
+		mjtNum v[6];
+	};
+	std::vector<WriteOp> write_log;
+	bool state_dirty = false;
+	bool warned_threaded_controllers = false;
+
 	// Proxies (SPEC §7.2): kinematic bodies in Godot's physics server following MuJoCo bodies.
 	struct Proxy {
 		RID body;
@@ -296,6 +313,16 @@ public:
 	Array get_adopted_bodies() const;
 	bool is_empty() const { return instances.is_empty() && world_node == nullptr; }
 	void run_controllers();
+	// Threading helpers (SPEC §7.6). data_for_caller() is the data a handle on this thread must use:
+	// the stepping data inside a controller, otherwise d.
+	mjData *data_for_caller() const;
+	bool threaded_active() const { return d_back != nullptr; }
+	void wait_step();
+	void sync_threaded(); // waits for the step and makes d the latest state
+	void begin_state_write(); // before writing qpos/qvel/... from the main thread
+	void write_ctrl(mjData *p_data, int p_actuator, double p_value);
+	void add_xfrc(mjData *p_data, int p_body, const mjtNum p_wrench[6]);
+	void wait_for_model_write() { wait_step(); } // before writing mjModel from the main thread
 	// Marks the world dirty if a shared static body moved or changed (SPEC §6.4), or a mirrored body's
 	// layers or shapes changed.
 	void poll_static();
@@ -314,6 +341,7 @@ private:
 	void _finish_compile();
 	void _build_instances(CompileJob &p_job);
 	void _apply_moves(bool p_editor);
+	void _physics_tick(double p_delta);
 	bool _add_model_files(const Ref<MujocoModel> &p_model);
 	void _emit_compiled(bool p_ok, const String &p_message);
 	void _resolve_settings();
@@ -342,7 +370,10 @@ private:
 	int _adopted_index(ObjectID p_node) const;
 	void _capture_adopted(std::vector<AdoptCarry> &r_carry) const;
 	void _restore_adopted(const std::vector<AdoptCarry> &p_carry);
-	void _place_mirrors(double p_dt_since_tick);
+	void _place_mirrors(mjData *p_data, double p_dt_since_tick);
+	bool _use_threaded();
+	void _threaded_tick(double p_delta);
+	void _replay_log(mjData *p_data);
 };
 
 // Owns every world and connects them to the SceneTree. Registered as an internal class.

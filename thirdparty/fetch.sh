@@ -48,4 +48,10 @@ if [ ! -f menagerie/.fetched-$MENAGERIE_COMMIT ]; then
   touch menagerie/.fetched-$MENAGERIE_COMMIT
 fi
 
+# --- MuJoCo's humanoid (performance test model, primitives only) ------------
+if [ ! -f models/humanoid.xml ]; then
+  mkdir -p models
+  curl -sSfL -o models/humanoid.xml "https://raw.githubusercontent.com/google-deepmind/mujoco/$MUJOCO_VERSION/model/humanoid/humanoid.xml"
+fi
+
 echo "thirdparty: godot-cpp $GODOT_CPP_TAG, MuJoCo $MUJOCO_VERSION, Menagerie ${MENAGERIE_COMMIT:0:10}"

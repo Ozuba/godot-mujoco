@@ -97,6 +97,7 @@ SETTER(adoptable_layers, int64_t, adoptable_layers, false)
 SETTER(adoption_pool, const Dictionary &, adoption_pool, true)
 SETTER(release_speed, double, release_speed, false)
 SETTER(release_ticks, int64_t, release_ticks, false)
+SETTER(threaded, bool, threaded, false)
 
 bool MujocoWorld::adopt(Node *p_body) {
 	MujocoWorldState *s = _state();
@@ -219,6 +220,7 @@ void MujocoWorld::_bind_methods() {
 	BIND_PROP(adoption_pool, DICTIONARY, PROPERTY_HINT_NONE, "")
 	BIND_PROP(release_speed, FLOAT, PROPERTY_HINT_RANGE, "0,10,0.001,or_greater,suffix:m/s")
 	BIND_PROP(release_ticks, INT, PROPERTY_HINT_RANGE, "1,600,1,or_greater")
+	BIND_PROP(threaded, BOOL, PROPERTY_HINT_NONE, "")
 	ClassDB::bind_method(D_METHOD("adopt", "body"), &MujocoWorld::adopt);
 	ClassDB::bind_method(D_METHOD("release", "body"), &MujocoWorld::release);
 	ClassDB::bind_method(D_METHOD("get_adopted_bodies"), &MujocoWorld::get_adopted_bodies);

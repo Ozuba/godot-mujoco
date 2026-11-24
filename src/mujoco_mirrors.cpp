@@ -307,7 +307,7 @@ bool MujocoWorldState::_assign_pool_mirror(CollisionObject3D *co) {
 	pool_assignments++;
 	// Place it right away, so it's in position for this tick's substeps.
 	_read_mirrors();
-	_place_mirrors(0.0);
+	_place_mirrors(d, 0.0);
 	return true;
 }
 
@@ -334,7 +334,7 @@ void MujocoWorldState::_read_mirrors() {
 	}
 }
 
-void MujocoWorldState::_place_mirrors(double p_dt) {
+void MujocoWorldState::_place_mirrors(mjData *dd, double p_dt) {
 	for (Mirror &mi : mirrors) {
 		Frame body;
 		for (int k = 0; k < 3; k++) {
@@ -352,8 +352,8 @@ void MujocoWorldState::_place_mirrors(double p_dt) {
 		}
 		for (const MirrorPart &part : mi.parts) {
 			Frame f = part.slot < 0 ? body : body.mul(part.local);
-			mju_copy3(d->mocap_pos + 3 * part.mocap, f.pos);
-			mju_copy4(d->mocap_quat + 4 * part.mocap, f.quat);
+			mju_copy3(dd->mocap_pos + 3 * part.mocap, f.pos);
+			mju_copy4(dd->mocap_quat + 4 * part.mocap, f.quat);
 		}
 	}
 }

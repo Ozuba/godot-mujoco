@@ -20,3 +20,5 @@ core
 core.*
 __pycache__/
 *.pyc
+/tests/project/models/humanoid/
+/demo/models/humanoid/
