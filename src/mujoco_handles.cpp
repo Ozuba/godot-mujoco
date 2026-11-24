@@ -1,0 +1,539 @@
+#include "mujoco_handles.h"
+
+#include "mj_util.h"
+#include "mujoco_model_3d.h"
+#include "mujoco_world_state.h"
+
+#include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/core/object.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
+namespace godot_mujoco {
+
+// ---------------------------------------------------------------------------------------------
+// Common
+
+void MujocoHandle::_setup(MujocoModel3D *p_instance, const String &p_name, mjtObj p_type) {
+	instance_id = p_instance ? p_instance->get_instance_id() : ObjectID();
+	name = p_name;
+	type = p_type;
+}
+
+MujocoModel3D *MujocoHandle::get_instance() const {
+	return Object::cast_to<MujocoModel3D>(ObjectDB::get_instance(instance_id));
+}
+
+static const std::vector<int> *ids_for(const InstanceBinding *b, mjtObj type) {
+	switch (type) {
+		case mjOBJ_BODY:
+			return &b->body;
+		case mjOBJ_JOINT:
+			return &b->joint;
+		case mjOBJ_GEOM:
+			return &b->geom;
+		case mjOBJ_SITE:
+			return &b->site;
+		case mjOBJ_ACTUATOR:
+			return &b->actuator;
+		case mjOBJ_SENSOR:
+			return &b->sensor;
+		default:
+			return nullptr;
+	}
+}
+
+bool MujocoHandle::resolve(Resolved &r, bool p_error) const {
+	MujocoModel3D *inst = get_instance();
+	if (!inst) {
+		if (p_error) {
+			ERR_PRINT(vformat("MuJoCo handle '%s': its instance was freed.", name));
+		}
+		return false;
+	}
+	InstanceBinding *b = inst->get_binding();
+	if (!b) {
+		if (p_error) {
+			ERR_PRINT(vformat("MuJoCo handle '%s': instance '%s' is not in a compiled MuJoCo world.", name, inst->get_name()));
+		}
+		return false;
+	}
+	MujocoWorldState *w = inst->get_world_state();
+	if (cached_generation != w->generation) {
+		cached_generation = w->generation;
+		cached_ref_id = mj_name2id(b->ref, type, name.utf8().get_data());
+		const std::vector<int> *ids = ids_for(b, type);
+		cached_id = (ids && cached_ref_id >= 0 && cached_ref_id < (int)ids->size()) ? (*ids)[cached_ref_id] : -1;
+	}
+	if (cached_id < 0) {
+		if (p_error) {
+			ERR_PRINT(vformat("MuJoCo handle: instance '%s' has no %s named '%s'.", inst->get_name(), mju_type2Str(type), name));
+		}
+		return false;
+	}
+	r.w = w;
+	r.b = b;
+	r.m = w->m;
+	r.d = w->d;
+	r.id = cached_id;
+	r.ref_id = cached_ref_id;
+	return true;
+}
+
+bool MujocoHandle::resolve_for_write(Resolved &r) const {
+	if (Engine::get_singleton()->is_editor_hint()) {
+		ERR_PRINT("MuJoCo handles are read-only in the editor (SPEC §9.3).");
+		return false;
+	}
+	return resolve(r);
+}
+
+bool MujocoHandle::is_valid() const {
+	Resolved r;
+	return resolve(r, false);
+}
+
+void MujocoHandle::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("is_valid"), &MujocoHandle::is_valid);
+	ClassDB::bind_method(D_METHOD("get_name"), &MujocoHandle::get_name);
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "name", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_READ_ONLY | PROPERTY_USAGE_EDITOR), "", "get_name");
+}
+
+#define RESOLVE_OR(ret)    \
+	Resolved r;            \
+	if (!resolve(r)) {     \
+		return ret;        \
+	}
+#define RESOLVE_W_OR(ret)        \
+	Resolved r;                  \
+	if (!resolve_for_write(r)) { \
+		return ret;              \
+	}
+
+// ---------------------------------------------------------------------------------------------
+// MujocoBody
+
+int MujocoBody::_free_joint(const Resolved &r) const {
+	if (r.m->body_jntnum[r.id] > 0 && r.m->jnt_type[r.m->body_jntadr[r.id]] == mjJNT_FREE) {
+		return r.m->body_jntadr[r.id];
+	}
+	return -1;
+}
+
+Transform3D MujocoBody::get_global_transform() const {
+	RESOLVE_OR(Transform3D());
+	return xform_from_mat(r.d->xpos + 3 * r.id, r.d->xmat + 9 * r.id);
+}
+
+void MujocoBody::set_global_transform(const Transform3D &p_transform) {
+	RESOLVE_W_OR();
+	int j = _free_joint(r);
+	ERR_FAIL_COND_MSG(j < 0, vformat("MujocoBody '%s': global_transform is writable only for free bodies.", name));
+	Frame f = Frame::from_transform(p_transform);
+	mjtNum *q = r.d->qpos + r.m->jnt_qposadr[j];
+	mju_copy3(q, f.pos);
+	mju_copy4(q + 3, f.quat);
+	r.w->forward();
+}
+
+Vector3 MujocoBody::get_linear_velocity() const {
+	RESOLVE_OR(Vector3());
+	mjtNum v[6];
+	mj_objectVelocity(r.m, r.d, mjOBJ_BODY, r.id, v, 0);
+	return vec_from_mj(v + 3);
+}
+
+void MujocoBody::set_linear_velocity(const Vector3 &p_velocity) {
+	RESOLVE_W_OR();
+	int j = _free_joint(r);
+	ERR_FAIL_COND_MSG(j < 0, vformat("MujocoBody '%s': linear_velocity is writable only for free bodies.", name));
+	vec_to_mj(p_velocity, r.d->qvel + r.m->jnt_dofadr[j]);
+	r.w->forward();
+}
+
+Vector3 MujocoBody::get_angular_velocity() const {
+	RESOLVE_OR(Vector3());
+	mjtNum v[6];
+	mj_objectVelocity(r.m, r.d, mjOBJ_BODY, r.id, v, 0);
+	return vec_from_mj(v);
+}
+
+void MujocoBody::set_angular_velocity(const Vector3 &p_velocity) {
+	RESOLVE_W_OR();
+	int j = _free_joint(r);
+	ERR_FAIL_COND_MSG(j < 0, vformat("MujocoBody '%s': angular_velocity is writable only for free bodies.", name));
+	// Free joint angular velocity is in the body frame.
+	mjtNum w[3], qinv[4];
+	vec_to_mj(p_velocity, w);
+	mju_negQuat(qinv, r.d->qpos + r.m->jnt_qposadr[j] + 3);
+	mju_rotVecQuat(r.d->qvel + r.m->jnt_dofadr[j] + 3, w, qinv);
+	r.w->forward();
+}
+
+Vector3 MujocoBody::get_acceleration() const {
+	RESOLVE_OR(Vector3());
+	mj_rnePostConstraint(r.m, r.d);
+	mjtNum a[6];
+	mj_objectAcceleration(r.m, r.d, mjOBJ_BODY, r.id, a, 0);
+	return vec_from_mj(a + 3); // includes the gravity offset, like an accelerometer
+}
+
+void MujocoBody::apply_force(const Vector3 &p_force, const Vector3 &p_position) {
+	RESOLVE_W_OR();
+	mjtNum *x = r.d->xfrc_applied + 6 * r.id;
+	mjtNum f[3], p[3], arm[3], t[3];
+	vec_to_mj(p_force, f);
+	vec_to_mj(p_position, p);
+	mju_sub3(arm, p, r.d->xipos + 3 * r.id);
+	mju_cross(t, arm, f);
+	mju_addTo3(x, f);
+	mju_addTo3(x + 3, t);
+}
+
+void MujocoBody::apply_torque(const Vector3 &p_torque) {
+	RESOLVE_W_OR();
+	mjtNum t[3];
+	vec_to_mj(p_torque, t);
+	mju_addTo3(r.d->xfrc_applied + 6 * r.id + 3, t);
+}
+
+TypedArray<Dictionary> MujocoBody::get_contacts() const {
+	TypedArray<Dictionary> out;
+	RESOLVE_OR(out);
+	for (int64_t i = 0; i < r.d->ncon; i++) {
+		const mjContact &c = r.d->contact[i];
+		if (c.geom[0] < 0 || c.geom[1] < 0) {
+			continue;
+		}
+		int b0 = r.m->geom_bodyid[c.geom[0]];
+		int b1 = r.m->geom_bodyid[c.geom[1]];
+		if (b0 != r.id && b1 != r.id) {
+			continue;
+		}
+		mjtNum f[6], fw[3];
+		mj_contactForce(r.m, r.d, (int)i, f);
+		mju_mulMatTVec(fw, c.frame, f, 3, 3); // contact frame -> world
+		// The contact normal points from geom[0] to geom[1]; report it pointing into this body.
+		double sign = (b1 == r.id) ? 1.0 : -1.0;
+		int other = (b1 == r.id) ? b0 : b1;
+		Dictionary dct;
+		dct["position"] = vec_from_mj(c.pos);
+		dct["normal"] = vec_from_mj(c.frame) * sign;
+		dct["force"] = vec_from_mj(fw) * sign;
+		dct["depth"] = -c.dist;
+		Variant other_v;
+		String other_name = mj_name(r.m, mjOBJ_BODY, other);
+		if (other > 0 && other < (int)r.w->body_owner.size() && r.w->body_owner[other] >= 0) {
+			InstanceBinding &ob = r.w->bindings[r.w->body_owner[other]];
+			if (ob.node) {
+				other_v = ob.node->body(other_name.trim_prefix(ob.prefix));
+			}
+		}
+		dct["other"] = other_v;
+		dct["other_name"] = other_name;
+		out.push_back(dct);
+	}
+	return out;
+}
+
+double MujocoBody::get_mass() const {
+	RESOLVE_OR(0.0);
+	return r.m->body_mass[r.id];
+}
+
+Vector3 MujocoBody::get_inertia() const {
+	RESOLVE_OR(Vector3());
+	return vec_from_mj(r.m->body_inertia + 3 * r.id);
+}
+
+void MujocoBody::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("get_global_transform"), &MujocoBody::get_global_transform);
+	ClassDB::bind_method(D_METHOD("set_global_transform", "transform"), &MujocoBody::set_global_transform);
+	ClassDB::bind_method(D_METHOD("get_linear_velocity"), &MujocoBody::get_linear_velocity);
+	ClassDB::bind_method(D_METHOD("set_linear_velocity", "velocity"), &MujocoBody::set_linear_velocity);
+	ClassDB::bind_method(D_METHOD("get_angular_velocity"), &MujocoBody::get_angular_velocity);
+	ClassDB::bind_method(D_METHOD("set_angular_velocity", "velocity"), &MujocoBody::set_angular_velocity);
+	ClassDB::bind_method(D_METHOD("get_acceleration"), &MujocoBody::get_acceleration);
+	ClassDB::bind_method(D_METHOD("apply_force", "force", "position"), &MujocoBody::apply_force);
+	ClassDB::bind_method(D_METHOD("apply_torque", "torque"), &MujocoBody::apply_torque);
+	ClassDB::bind_method(D_METHOD("get_contacts"), &MujocoBody::get_contacts);
+	ClassDB::bind_method(D_METHOD("get_mass"), &MujocoBody::get_mass);
+	ClassDB::bind_method(D_METHOD("get_inertia"), &MujocoBody::get_inertia);
+	ADD_PROPERTY(PropertyInfo(Variant::TRANSFORM3D, "global_transform", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_global_transform", "get_global_transform");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "linear_velocity", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_linear_velocity", "get_linear_velocity");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "angular_velocity", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_angular_velocity", "get_angular_velocity");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "mass", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_mass");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "inertia", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_inertia");
+}
+
+// ---------------------------------------------------------------------------------------------
+// MujocoJoint
+
+Variant MujocoJoint::get_position() const {
+	RESOLVE_OR(Variant());
+	const mjtNum *q = r.d->qpos + r.m->jnt_qposadr[r.id];
+	switch (r.m->jnt_type[r.id]) {
+		case mjJNT_FREE:
+			return xform_from_quat(q, q + 3);
+		case mjJNT_BALL:
+			return quat_from_mj(q);
+		default:
+			return q[0];
+	}
+}
+
+void MujocoJoint::set_position(const Variant &p_value) {
+	RESOLVE_W_OR();
+	mjtNum *q = r.d->qpos + r.m->jnt_qposadr[r.id];
+	switch (r.m->jnt_type[r.id]) {
+		case mjJNT_FREE: {
+			ERR_FAIL_COND_MSG(p_value.get_type() != Variant::TRANSFORM3D, "Free joint position must be a Transform3D.");
+			Frame f = Frame::from_transform(p_value);
+			mju_copy3(q, f.pos);
+			mju_copy4(q + 3, f.quat);
+		} break;
+		case mjJNT_BALL:
+			ERR_FAIL_COND_MSG(p_value.get_type() != Variant::QUATERNION, "Ball joint position must be a Quaternion.");
+			quat_to_mj(p_value, q);
+			mju_normalize4(q);
+			break;
+		default:
+			q[0] = (double)p_value;
+	}
+	r.w->forward();
+}
+
+Variant MujocoJoint::get_velocity() const {
+	RESOLVE_OR(Variant());
+	const mjtNum *v = r.d->qvel + r.m->jnt_dofadr[r.id];
+	switch (r.m->jnt_type[r.id]) {
+		case mjJNT_FREE: {
+			// [linear, angular], both in the world frame (see DECISIONS.md D6).
+			const mjtNum *q = r.d->qpos + r.m->jnt_qposadr[r.id];
+			mjtNum w[3];
+			mju_rotVecQuat(w, v + 3, q + 3);
+			Array a;
+			a.push_back(vec_from_mj(v));
+			a.push_back(vec_from_mj(w));
+			return a;
+		}
+		case mjJNT_BALL:
+			return vec_from_mj(v); // local angular velocity
+		default:
+			return v[0];
+	}
+}
+
+void MujocoJoint::set_velocity(const Variant &p_value) {
+	RESOLVE_W_OR();
+	mjtNum *v = r.d->qvel + r.m->jnt_dofadr[r.id];
+	switch (r.m->jnt_type[r.id]) {
+		case mjJNT_FREE: {
+			ERR_FAIL_COND_MSG(p_value.get_type() != Variant::ARRAY || ((Array)p_value).size() != 2, "Free joint velocity must be [linear, angular].");
+			Array a = p_value;
+			const mjtNum *q = r.d->qpos + r.m->jnt_qposadr[r.id];
+			mjtNum w[3], qinv[4];
+			vec_to_mj(a[0], v);
+			vec_to_mj(a[1], w);
+			mju_negQuat(qinv, q + 3);
+			mju_rotVecQuat(v + 3, w, qinv);
+		} break;
+		case mjJNT_BALL:
+			vec_to_mj(p_value, v);
+			break;
+		default:
+			v[0] = (double)p_value;
+	}
+	r.w->forward();
+}
+
+Variant MujocoJoint::get_force() const {
+	RESOLVE_OR(Variant());
+	const mjtNum *f = r.d->qfrc_actuator + r.m->jnt_dofadr[r.id];
+	switch (r.m->jnt_type[r.id]) {
+		case mjJNT_FREE: {
+			Array a;
+			a.push_back(vec_from_mj(f));
+			a.push_back(vec_from_mj(f + 3));
+			return a;
+		}
+		case mjJNT_BALL:
+			return vec_from_mj(f);
+		default:
+			return f[0];
+	}
+}
+
+Vector2 MujocoJoint::get_limits() const {
+	RESOLVE_OR(Vector2());
+	if (!r.m->jnt_limited[r.id]) {
+		return Vector2();
+	}
+	return Vector2(r.m->jnt_range[2 * r.id], r.m->jnt_range[2 * r.id + 1]);
+}
+
+int MujocoJoint::get_type() const {
+	RESOLVE_OR(-1);
+	return r.m->jnt_type[r.id];
+}
+
+int MujocoJoint::get_qpos_address() const {
+	RESOLVE_OR(-1);
+	return r.b->ref->jnt_qposadr[r.ref_id];
+}
+
+int MujocoJoint::get_dof_address() const {
+	RESOLVE_OR(-1);
+	return r.b->ref->jnt_dofadr[r.ref_id];
+}
+
+void MujocoJoint::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("get_position"), &MujocoJoint::get_position);
+	ClassDB::bind_method(D_METHOD("set_position", "value"), &MujocoJoint::set_position);
+	ClassDB::bind_method(D_METHOD("get_velocity"), &MujocoJoint::get_velocity);
+	ClassDB::bind_method(D_METHOD("set_velocity", "value"), &MujocoJoint::set_velocity);
+	ClassDB::bind_method(D_METHOD("get_force"), &MujocoJoint::get_force);
+	ClassDB::bind_method(D_METHOD("get_limits"), &MujocoJoint::get_limits);
+	ClassDB::bind_method(D_METHOD("get_type"), &MujocoJoint::get_type);
+	ClassDB::bind_method(D_METHOD("get_qpos_address"), &MujocoJoint::get_qpos_address);
+	ClassDB::bind_method(D_METHOD("get_dof_address"), &MujocoJoint::get_dof_address);
+	ADD_PROPERTY(PropertyInfo(Variant::NIL, "position", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NIL_IS_VARIANT), "set_position", "get_position");
+	ADD_PROPERTY(PropertyInfo(Variant::NIL, "velocity", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NIL_IS_VARIANT), "set_velocity", "get_velocity");
+	ADD_PROPERTY(PropertyInfo(Variant::NIL, "force", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NIL_IS_VARIANT), "", "get_force");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "limits", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_limits");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "type", PROPERTY_HINT_ENUM, "Free,Ball,Slide,Hinge", PROPERTY_USAGE_NONE), "", "get_type");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "qpos_address", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_qpos_address");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "dof_address", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_dof_address");
+	BIND_ENUM_CONSTANT(TYPE_FREE);
+	BIND_ENUM_CONSTANT(TYPE_BALL);
+	BIND_ENUM_CONSTANT(TYPE_SLIDE);
+	BIND_ENUM_CONSTANT(TYPE_HINGE);
+}
+
+// ---------------------------------------------------------------------------------------------
+// MujocoActuator
+
+double MujocoActuator::get_control() const {
+	RESOLVE_OR(0.0);
+	return r.d->ctrl[r.id];
+}
+
+void MujocoActuator::set_control(double p_value) {
+	RESOLVE_W_OR();
+	r.d->ctrl[r.id] = p_value;
+}
+
+Vector2 MujocoActuator::get_control_range() const {
+	RESOLVE_OR(Vector2());
+	return Vector2(r.m->actuator_ctrlrange[2 * r.id], r.m->actuator_ctrlrange[2 * r.id + 1]);
+}
+
+double MujocoActuator::get_force() const {
+	RESOLVE_OR(0.0);
+	return r.d->actuator_force[r.id];
+}
+
+void MujocoActuator::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("get_control"), &MujocoActuator::get_control);
+	ClassDB::bind_method(D_METHOD("set_control", "value"), &MujocoActuator::set_control);
+	ClassDB::bind_method(D_METHOD("get_control_range"), &MujocoActuator::get_control_range);
+	ClassDB::bind_method(D_METHOD("get_force"), &MujocoActuator::get_force);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "control", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_control", "get_control");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "control_range", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_control_range");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "force", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_force");
+}
+
+// ---------------------------------------------------------------------------------------------
+// MujocoSite, MujocoSensor, MujocoGeom
+
+Transform3D MujocoSite::get_global_transform() const {
+	RESOLVE_OR(Transform3D());
+	return xform_from_mat(r.d->site_xpos + 3 * r.id, r.d->site_xmat + 9 * r.id);
+}
+
+void MujocoSite::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("get_global_transform"), &MujocoSite::get_global_transform);
+	ADD_PROPERTY(PropertyInfo(Variant::TRANSFORM3D, "global_transform", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_global_transform");
+}
+
+PackedFloat64Array MujocoSensor::get_value() const {
+	PackedFloat64Array out;
+	RESOLVE_OR(out);
+	int adr = r.m->sensor_adr[r.id];
+	int dim = r.m->sensor_dim[r.id];
+	out.resize(dim);
+	for (int i = 0; i < dim; i++) {
+		out.set(i, r.d->sensordata[adr + i]);
+	}
+	return out;
+}
+
+int MujocoSensor::get_type() const {
+	RESOLVE_OR(-1);
+	return r.m->sensor_type[r.id];
+}
+
+void MujocoSensor::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("get_value"), &MujocoSensor::get_value);
+	ClassDB::bind_method(D_METHOD("get_type"), &MujocoSensor::get_type);
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT64_ARRAY, "value", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_value");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "type", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_type");
+}
+
+Transform3D MujocoGeom::get_global_transform() const {
+	RESOLVE_OR(Transform3D());
+	return xform_from_mat(r.d->geom_xpos + 3 * r.id, r.d->geom_xmat + 9 * r.id);
+}
+
+Vector3 MujocoGeom::get_size() const {
+	RESOLVE_OR(Vector3());
+	return vec_from_mj(r.m->geom_size + 3 * r.id);
+}
+
+Vector3 MujocoGeom::get_friction() const {
+	RESOLVE_OR(Vector3());
+	return vec_from_mj(r.m->geom_friction + 3 * r.id);
+}
+
+void MujocoGeom::set_friction(const Vector3 &p_friction) {
+	RESOLVE_W_OR();
+	vec_to_mj(p_friction, r.w->m->geom_friction + 3 * r.id);
+}
+
+int MujocoGeom::get_collision_layer() const {
+	RESOLVE_OR(0);
+	return r.m->geom_contype[r.id];
+}
+
+void MujocoGeom::set_collision_layer(int p_layer) {
+	RESOLVE_W_OR();
+	r.w->m->geom_contype[r.id] = p_layer;
+}
+
+int MujocoGeom::get_collision_mask() const {
+	RESOLVE_OR(0);
+	return r.m->geom_conaffinity[r.id];
+}
+
+void MujocoGeom::set_collision_mask(int p_mask) {
+	RESOLVE_W_OR();
+	r.w->m->geom_conaffinity[r.id] = p_mask;
+}
+
+void MujocoGeom::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("get_global_transform"), &MujocoGeom::get_global_transform);
+	ClassDB::bind_method(D_METHOD("get_size"), &MujocoGeom::get_size);
+	ClassDB::bind_method(D_METHOD("get_friction"), &MujocoGeom::get_friction);
+	ClassDB::bind_method(D_METHOD("set_friction", "friction"), &MujocoGeom::set_friction);
+	ClassDB::bind_method(D_METHOD("get_collision_layer"), &MujocoGeom::get_collision_layer);
+	ClassDB::bind_method(D_METHOD("set_collision_layer", "layer"), &MujocoGeom::set_collision_layer);
+	ClassDB::bind_method(D_METHOD("get_collision_mask"), &MujocoGeom::get_collision_mask);
+	ClassDB::bind_method(D_METHOD("set_collision_mask", "mask"), &MujocoGeom::set_collision_mask);
+	ADD_PROPERTY(PropertyInfo(Variant::TRANSFORM3D, "global_transform", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_global_transform");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "size", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_size");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "friction", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_friction", "get_friction");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_layer", PROPERTY_HINT_LAYERS_3D_PHYSICS, "", PROPERTY_USAGE_NONE), "set_collision_layer", "get_collision_layer");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_mask", PROPERTY_HINT_LAYERS_3D_PHYSICS, "", PROPERTY_USAGE_NONE), "set_collision_mask", "get_collision_mask");
+}
+
+} // namespace godot_mujoco

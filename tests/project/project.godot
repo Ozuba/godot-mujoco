@@ -1,0 +1,9 @@
+; godot_mujoco headless test project
+config_version=5
+
+[application]
+config/name="godot_mujoco tests"
+config/features=PackedStringArray("4.7")
+
+[physics]
+common/physics_ticks_per_second=60

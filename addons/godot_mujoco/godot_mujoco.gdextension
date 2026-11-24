@@ -1,0 +1,12 @@
+[configuration]
+entry_symbol = "godot_mujoco_library_init"
+compatibility_minimum = "4.7"
+reloadable = false
+
+[libraries]
+linux.debug.x86_64 = "res://addons/godot_mujoco/bin/libgodot_mujoco.linux.template_debug.x86_64.so"
+linux.release.x86_64 = "res://addons/godot_mujoco/bin/libgodot_mujoco.linux.template_release.x86_64.so"
+
+[dependencies]
+linux.debug.x86_64 = { "res://addons/godot_mujoco/bin/libmujoco.so.3.17.0" : "" }
+linux.release.x86_64 = { "res://addons/godot_mujoco/bin/libmujoco.so.3.17.0" : "" }

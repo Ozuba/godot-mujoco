@@ -1,0 +1,22 @@
+# Fetched third-party code (see thirdparty/fetch.sh)
+/thirdparty/*
+!/thirdparty/fetch.sh
+!/thirdparty/README.md
+# Build trees and binaries
+/build/
+/addons/godot_mujoco/bin/*.so*
+/addons/godot_mujoco/bin/LICENSE*
+/addons/godot_mujoco/bin/NOTICE*
+# Python venv for reference runs
+/.venv/
+# Godot caches
+.godot/
+*.import.tmp
+/demo/addons
+/demo/models/menagerie/
+/tests/project/addons
+/tests/project/models/menagerie/
+/tests/out/
+/export/
+core
+core.*

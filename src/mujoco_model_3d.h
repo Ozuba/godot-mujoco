@@ -1,0 +1,119 @@
+// MujocoModel3D: places a MujocoModel in its World3D's MuJoCo world (SPEC §5.2).
+#pragma once
+
+#include "mujoco_model.h"
+#include "mujoco_visuals.h"
+
+#include <godot_cpp/classes/node3d.hpp>
+#include <godot_cpp/variant/packed_float64_array.hpp>
+
+namespace godot_mujoco {
+
+using namespace godot;
+
+class MujocoWorldState;
+struct InstanceBinding;
+class MujocoAttachment3D;
+class MujocoBody;
+class MujocoJoint;
+class MujocoActuator;
+class MujocoSite;
+class MujocoSensor;
+class MujocoGeom;
+
+class MujocoModel3D : public Node3D {
+	GDCLASS(MujocoModel3D, Node3D)
+
+public:
+	enum UpAxis {
+		UP_AXIS_Z = 0,
+		UP_AXIS_Y = 1,
+	};
+	enum Visuals {
+		VISUALS_NODES = 0,
+		VISUALS_SERVER = 1,
+		VISUALS_NONE = 2,
+	};
+
+private:
+	Ref<MujocoModel> model;
+	int up_axis = UP_AXIS_Z;
+	String keyframe;
+	Dictionary initial_joint_positions;
+	int visuals = VISUALS_NODES;
+	int visual_groups = 0b111;
+
+	MujocoWorldState *world_state = nullptr;
+	Vector<MujocoAttachment3D *> attachments;
+
+	// Internal visual nodes (SPEC §8), never saved with the scene.
+	struct VisualItem {
+		Node3D *node = nullptr;
+		int geom = -1; // world geom id, or -1 for a body-attached Godot visual
+		int body = -1; // world body id (Godot visuals)
+		Transform3D local; // extra transform after the geom or body pose
+	};
+	Node3D *visual_root = nullptr;
+	Vector<VisualItem> visual_items;
+	bool warned_server_visuals = false;
+	VisualMeshCache visual_cache;
+
+	void _on_model_changed();
+	void _clear_visuals();
+	void _build_visuals(const InstanceBinding &b);
+	bool _check_runtime_write(const char *p_what) const;
+
+protected:
+	static void _bind_methods();
+	void _notification(int p_what);
+
+public:
+	MujocoModel3D();
+	~MujocoModel3D();
+
+	void set_model(const Ref<MujocoModel> &p_model);
+	Ref<MujocoModel> get_model() const { return model; }
+	void set_up_axis(int p_axis);
+	int get_up_axis() const { return up_axis; }
+	void set_keyframe(const String &p_keyframe);
+	String get_keyframe() const { return keyframe; }
+	void set_initial_joint_positions(const Dictionary &p_positions);
+	Dictionary get_initial_joint_positions() const { return initial_joint_positions; }
+	void set_visuals(int p_visuals);
+	int get_visuals() const { return visuals; }
+	void set_visual_groups(int p_groups);
+	int get_visual_groups() const { return visual_groups; }
+
+	Ref<MujocoBody> body(const String &p_name);
+	Ref<MujocoJoint> joint(const String &p_name);
+	Ref<MujocoActuator> actuator(const String &p_name);
+	Ref<MujocoSite> site(const String &p_name);
+	Ref<MujocoSensor> sensor(const String &p_name);
+	Ref<MujocoGeom> geom(const String &p_name);
+
+	PackedFloat64Array get_qpos();
+	void set_qpos(const PackedFloat64Array &p_values);
+	PackedFloat64Array get_qvel();
+	void set_qvel(const PackedFloat64Array &p_values);
+	PackedFloat64Array get_ctrl();
+	void set_ctrl(const PackedFloat64Array &p_values);
+	PackedFloat64Array get_sensordata();
+	void reset(const String &p_keyframe = String());
+	void teleport(const Transform3D &p_transform);
+	String get_full_name(const String &p_name);
+
+	// Internal API.
+	MujocoWorldState *get_world_state() const { return world_state; }
+	// Returns the binding after compiling pending changes, or null.
+	InstanceBinding *get_binding();
+	void _mj_compiled(const InstanceBinding *b); // b null: removed from the world or failed
+	void _mj_write_back(const InstanceBinding &b);
+	void _register_attachment(MujocoAttachment3D *p_attachment);
+	void _unregister_attachment(MujocoAttachment3D *p_attachment);
+	bool _writing_transform = false;
+};
+
+} // namespace godot_mujoco
+
+VARIANT_ENUM_CAST(godot_mujoco::MujocoModel3D::UpAxis);
+VARIANT_ENUM_CAST(godot_mujoco::MujocoModel3D::Visuals);

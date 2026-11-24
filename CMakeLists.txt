@@ -1,0 +1,39 @@
+cmake_minimum_required(VERSION 3.17)
+project(godot_mujoco LANGUAGES CXX)
+
+# Run thirdparty/fetch.sh first.
+set(GODOTCPP_API_VERSION "4.7" CACHE STRING "" FORCE)
+if(NOT GODOTCPP_TARGET)
+  set(GODOTCPP_TARGET "template_debug" CACHE STRING "" FORCE)
+endif()
+add_subdirectory(thirdparty/godot-cpp EXCLUDE_FROM_ALL)
+
+set(MUJOCO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/mujoco")
+set(MUJOCO_VERSION "3.17.0")
+add_library(mujoco SHARED IMPORTED)
+set_target_properties(mujoco PROPERTIES
+  IMPORTED_LOCATION "${MUJOCO_DIR}/lib/libmujoco.so.${MUJOCO_VERSION}"
+  IMPORTED_SONAME "libmujoco.so.${MUJOCO_VERSION}"
+  INTERFACE_INCLUDE_DIRECTORIES "${MUJOCO_DIR}/include")
+
+file(GLOB GM_SOURCES CONFIGURE_DEPENDS src/*.cpp)
+add_library(godot_mujoco SHARED ${GM_SOURCES})
+target_compile_features(godot_mujoco PRIVATE cxx_std_17)
+target_link_libraries(godot_mujoco PRIVATE godot::cpp mujoco)
+target_compile_options(godot_mujoco PRIVATE -Wall -Wno-unused-parameter)
+
+set(ADDON_BIN "${CMAKE_CURRENT_SOURCE_DIR}/addons/godot_mujoco/bin")
+set_target_properties(godot_mujoco PROPERTIES
+  OUTPUT_NAME "godot_mujoco.linux.${GODOTCPP_TARGET}.x86_64"
+  PREFIX "lib"
+  LIBRARY_OUTPUT_DIRECTORY "${ADDON_BIN}"
+  BUILD_RPATH "$ORIGIN"
+  INSTALL_RPATH "$ORIGIN"
+  BUILD_WITH_INSTALL_RPATH ON
+  CXX_VISIBILITY_PRESET hidden)
+
+# Ship libmujoco and its licence next to the extension (SPEC §11.3).
+add_custom_command(TARGET godot_mujoco POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MUJOCO_DIR}/lib/libmujoco.so.${MUJOCO_VERSION}" "${ADDON_BIN}/"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MUJOCO_DIR}/LICENSE" "${ADDON_BIN}/LICENSE.mujoco"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${MUJOCO_DIR}/THIRD_PARTY_NOTICES" "${ADDON_BIN}/NOTICE.mujoco")

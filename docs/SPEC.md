@@ -1,0 +1,480 @@
+# godot_mujoco — MuJoCo as a physics co-solver for Godot
+
+Status: draft specification, nothing implemented yet.
+Revision 4. Revision 2 made models resources wrapping an `mjSpec`, placed by instance nodes (§12 explains why).
+Revision 3 added URDF mesh handling, substep controllers, state save and load, contact signals, fractional substeps, velocity extrapolation for mirrors, kinematic updates through the physics server, and defined editor behaviour.
+Revision 4 settles the open questions (§14.1); most visibly, model files are now imported into self-contained resources, so they work in exported games (§5.1).
+Scope: a standalone Godot 4 addon. It has no dependency on ROS, rclgd or any sensor package.
+
+## 1. Purpose
+
+Godot's physics engines, Godot Physics and Jolt, model a robot as separate rigid bodies held together by joint constraints.
+That works for games and wheeled robots. Long kinematic chains, stiff joint drives, large mass ratios and contact-rich manipulation drift and jitter.
+
+MuJoCo solves articulated systems exactly, in generalized (joint) coordinates, with implicit actuators and a contact model built for robotics.
+
+godot_mujoco runs MuJoCo next to Godot's physics engine:
+- **MuJoCo simulates robots and mechanisms**, described by MuJoCo models (MJCF or URDF), and the objects they physically interact with.
+- **Godot's physics engine simulates everything else**: props, crowds, vehicles, game logic.
+- **The two exchange geometry and poses every physics tick**, and hand objects over to each other when a robot touches them.
+
+### 1.1 Goals
+1. **Godot's resource-and-instance pattern.** A MuJoCo model is a resource (like a `Mesh`), and a node places it in the world (like a `MeshInstance3D`). The model file stays the single source of truth.
+2. **Full MuJoCo feature coverage.** Models are parsed and compiled by MuJoCo itself, so tendons, flex, plugins, keyframes and every other MJCF feature work without translation.
+3. **Composition through the scene tree.** Robots are assembled by nesting model instances (a gripper on an arm), merged with `mjSpec` attachment.
+4. **Shared geometry.** The static world authored for Godot physics is reused by MuJoCo without duplicate authoring.
+5. **Two-way interaction** with the active Godot physics engine through the public `PhysicsServer3D` API only, so it works with Godot Physics and Jolt.
+6. **Deterministic, controllable stepping** that fits Godot's fixed physics tick and also supports manual stepping.
+7. **Runtime parameter changes without recompiling** wherever MuJoCo allows it.
+
+### 1.2 Non-goals
+- **Replacing Godot's physics server** (`PhysicsServer3DExtension`). See §12.
+- **Simulating `RigidBody3D` or `Joint3D` nodes as MuJoCo bodies**, except temporarily through adoption (§7.5).
+- **Authoring robots body by body as Godot nodes.** Models come from files or from code (§5.6). A node-based authoring tool may come later; it would write into a `MujocoModel`.
+- **Several independent MuJoCo simulations in one `World3D`.** Use separate `World3D`s (e.g. a `SubViewport` with `own_world_3d`) for separate simulations.
+- **Middleware integration** (ROS or other). Other packages can build it on the public API.
+- **GPU or batched simulation** (MJX, MuJoCo Warp, many parallel worlds). Possible later; the design must not prevent it (§11.2).
+
+## 2. Terms
+
+| Term | Meaning |
+|---|---|
+| **Model** | A `MujocoModel` resource: one `mjSpec`, loaded from MJCF or URDF or built in code. |
+| **Instance** | A `MujocoModel3D` node placing a model in the scene. One model can have many instances. |
+| **MuJoCo world** | The single compiled simulation of one `World3D`: every instance merged into one `mjModel` / `mjData`. |
+| **MuJoCo-owned body** | A body of a MuJoCo model, or an adopted Godot body. Simulated by MuJoCo. |
+| **Godot-owned body** | Any `PhysicsBody3D`, simulated by Godot's physics engine. |
+| **Shared static geometry** | Static Godot colliders copied into the MuJoCo world as fixed geoms. |
+| **Mirror** | A MuJoCo mocap body tracking a moving Godot-owned body, so MuJoCo bodies collide with it. |
+| **Proxy** | A kinematic body in Godot's physics server tracking a MuJoCo-owned body, so Godot bodies and queries collide with it. |
+| **Adoption** | Temporarily handing a Godot `RigidBody3D` to MuJoCo, inside an interaction volume (§7.5). |
+| **Tick / substep** | One Godot physics frame / one `mj_step`. A tick runs an integer number of substeps. |
+
+## 3. Architecture
+
+Godot's own patterns, mapped onto MuJoCo:
+
+| Godot pattern | godot_mujoco |
+|---|---|
+| `Mesh` resource + `MeshInstance3D` node | `MujocoModel` resource (wraps an `mjSpec`) + `MujocoModel3D` node |
+| `material_override` on an instance | `overrides` on the instance: parameter changes applied at compile time, the model file untouched |
+| `BoneAttachment3D` | `MujocoAttachment3D`: follows a named body or site |
+| Nested scenes | A `MujocoModel3D` under an attachment is merged into the parent model with `mjs_attach` |
+| One physics space per `World3D`; settings in Project Settings; optional `WorldEnvironment` node | One MuJoCo world per `World3D`, created automatically; defaults in Project Settings under `physics/mujoco/`; an optional `MujocoWorld` node overrides them |
+| `PhysicsDirectBodyState3D` accessors | Handles (`MujocoBody`, `MujocoJoint`, `MujocoActuator`, ...) returned by name from an instance |
+
+```
+Level (Node3D)
+├── MujocoWorld                      optional: solver settings for this World3D
+├── Floor, Walls (StaticBody3D)      → shared into the MuJoCo world automatically
+├── Crate (RigidBody3D)              → Godot physics; adopted by MuJoCo near a robot
+└── Arm (MujocoModel3D)              model = panda.mjcf, overrides = {"joint/joint1/damping": 2.0}
+    ├── HandMount (MujocoAttachment3D, body = "hand")
+    │   └── Gripper (MujocoModel3D)  model = robotiq.mjcf → attached to "hand" at compile
+    └── WristMount (MujocoAttachment3D, site = "wrist_cam")
+        └── Camera3D
+```
+
+```mermaid
+flowchart LR
+  subgraph Godot
+    R[MujocoModel resources] --> I[MujocoModel3D instances + attachments]
+    S[StaticBody3D / AnimatableBody3D / RigidBody3D]
+  end
+  subgraph MuJoCo world, one per World3D
+    W[root mjSpec → mjModel / mjData]
+  end
+  subgraph Godot physics server
+    P[Jolt or Godot Physics]
+  end
+  I -- mjs_attach + overrides --> W
+  S -- shared static geoms, mirrors, adoption --> W
+  W -- poses --> I
+  W -- proxies --> P
+  P -- poses of Godot bodies --> S
+```
+
+**Frames and units.** The MuJoCo world runs in Godot's world frame: Y up, meters, kilograms, seconds, radians, with gravity passed as a vector (Godot's project gravity by default). Models are usually Z-up; each instance rotates its model into Y-up when attaching it (`up_axis`, §5.2). Handles return poses in Godot's world frame.
+
+## 4. Ownership and interaction rules
+
+| | MuJoCo-owned | Godot `RigidBody3D` | Godot kinematic (`AnimatableBody3D`, `CharacterBody3D`) | Godot `StaticBody3D` |
+|---|---|---|---|---|
+| **MuJoCo-owned** | Full MuJoCo contacts | Inside an interaction volume: adopted, so full MuJoCo contacts. Outside: MuJoCo sees a mirror (infinite mass) | MuJoCo sees a mirror | MuJoCo sees shared static geoms |
+| **Godot-owned** | Godot sees a proxy (kinematic, infinite mass) | Godot physics | Godot physics | Godot physics |
+
+Consequences, to be stated in the user documentation:
+- **Physically correct robot–object interaction happens inside interaction volumes**, where objects are adopted. Outside them, robots and Godot bodies only block each other.
+- **Raycasts, shape queries, `Area3D` and Godot bodies see MuJoCo bodies through proxies**, with no user action.
+
+## 5. API
+
+All classes are registered by the GDExtension. Names are final unless marked *(tbd)*.
+
+### 5.1 `MujocoModel` (extends `Resource`)
+Wraps one `mjSpec`. Model files are **imported**, the way Godot imports glTF: the source file stays the source of truth, and the import produces a self-contained `MujocoModel` resource, so `load("res://robots/panda.mjcf")` returns a `MujocoModel` in the editor and in exported games.
+
+| Importer | Recognizes | Notes |
+|---|---|---|
+| MJCF | `.mjcf`. `.xml` only when the Project Setting `physics/mujoco/import_xml` is on (off by default), and then only files whose root element is `<mujoco>`; other XML files are skipped. | `mj_parseXML`, with includes, meshes and textures resolved relative to the file, as MuJoCo does. |
+| URDF | `.urdf` | MuJoCo's URDF reader. `package://` paths resolve against the import option `package_roots`, defaulting to the Project Setting `physics/mujoco/package_roots`. xacro must be expanded beforehand. |
+
+`.xml` is opt-in because claiming every XML file would change how unrelated XML files are exported and loaded. MuJoCo Menagerie users turn the setting on, or name files `.mjcf`.
+
+**What the imported resource contains:** the pre-processed MJCF text, plus every file it needs (meshes, textures, height fields, includes) as an in-memory file set that MuJoCo reads through its virtual file system (`mjVFS`). At runtime, nothing is read from the filesystem, so models work from a `.pck` in exported games.
+
+**Import options** (Import dock, per file): `package_roots`, `concave_collision` (§5.1.1), `default_up_axis` (the initial `up_axis` of new instances), `visual_meshes` (import Godot-side visuals or not).
+
+#### 5.1.1 Mesh formats
+MuJoCo reads only STL, OBJ and MSH mesh files, and its URDF reader discards `<visual>` elements by default. Many URDFs reference Collada (`.dae`) or glTF meshes. The importers pre-process mesh references before MuJoCo parses the file:
+- **Collision meshes in an unsupported format** are converted with Godot's importers (at import time, in the editor) to vertex and face data, and stored in the file set as OBJ, so MuJoCo can read them.
+- **`concave_collision`** decides what a concave collision mesh becomes:
+  - `HULL` (default): one convex hull, which is how MuJoCo treats every collision mesh anyway, so the model behaves as it would in MuJoCo's own viewer;
+  - `DECOMPOSE`: split into convex pieces with Godot's V-HACD (as in §9.2), each a separate geom on the same body.
+- **Visual meshes in an unsupported format** (URDF `<visual>`, MJCF visual geoms) are removed from the MuJoCo spec and imported as Godot scenes, recorded on the model with their body and pose. Instances draw them with the rest of the model (§8).
+- **The import log** lists every conversion and is shown in the inspector.
+
+**Reimporting:** editing the main source file reimports it automatically, and live instances recompile (§6.5). Changes to included files and meshes don't trigger a reimport, because Godot's import system tracks one source file per import. They're picked up with a manual reimport: Godot's own "Reimport" button in the Import dock, or "Reimport model" in the `MujocoModel3D` inspector (§9.1). The import log lists every included file and mesh, so it's clear what a model depends on.
+
+- **Saving:** "Save as MJCF" (§9.1) writes a model's spec to a new source file, which is then imported like any other. A URDF can be saved this way as MJCF; URDF itself is import-only.
+- **Building in code:** `MujocoModel.new()` creates an in-memory model, at runtime or in the editor. Spec editing is in §5.6.
+
+| Method | Notes |
+|---|---|
+| `from_string(xml: String) -> MujocoModel` (static) | Parse MJCF text. |
+| `to_mjcf() -> String` | Serialize the spec. |
+| `validate() -> String` | Compiles the model on its own; returns "" or MuJoCo's error. |
+| `get_body_names()`, `get_joint_names()`, `get_actuator_names()`, `get_site_names()`, `get_sensor_names()`, `get_keyframe_names()` | For editors and scripts. |
+
+### 5.2 `MujocoModel3D` (extends `Node3D`)
+Places a model in its `World3D`'s MuJoCo world.
+
+| Property | Type | Default | Notes |
+|---|---|---|---|
+| `model` | `MujocoModel` | null | |
+| `up_axis` | enum | `Z` | The model's up axis (`Z`, `Y`). `Z` rotates the model so its +Z becomes Godot's +Y and its +X becomes Godot's -Z (forward). |
+| `overrides` | Dictionary | `{}` | `"<kind>/<name>/<attribute>" → value`, MJCF attribute names, e.g. `"joint/joint1/damping": 2.0`, `"geom/pad/friction": Vector3(1, 0.005, 0.0001)`, `"body/link3/mass": 1.2`, `"actuator/grip/kp": 300.0`. Unknown keys produce a warning naming the key. |
+| `keyframe` | String | "" | Initial state from one of this instance's own model keyframes. Nested instances choose theirs independently (§6.2). |
+| `initial_joint_positions` | Dictionary | `{}` | Joint name → value, applied after `keyframe`. |
+| `visuals` | enum | `NODES` | `NODES`: draw the model's visual geoms as internal nodes (§8). `SERVER`: draw them straight through `RenderingServer`, for models with thousands of visual geoms. `NONE`: draw nothing (user meshes go on attachments). |
+| `visual_groups` | int (flags) | groups 0–2 | MuJoCo geom groups drawn as visuals. Menagerie models keep collision geoms in group 3. |
+| `collision_layer_override` / `collision_mask_override` | int | 0 | Non-zero replaces every geom's `contype` / `conaffinity` (§6.3). 0 keeps the model's values. |
+| `interaction_radius` | float | 0.0 | Adoption volume around the model's bodies (§7.5). 0 disables adoption for this instance. |
+
+| Method | Notes |
+|---|---|
+| `body(name)`, `joint(name)`, `actuator(name)`, `site(name)`, `sensor(name)`, `geom(name)` | Handles (§5.4). Names are the model's own, without instance prefixes. |
+| `get_qpos() / set_qpos(PackedFloat64Array)`, `get_qvel() / set_qvel(...)`, `get_ctrl() / set_ctrl(...)`, `get_sensordata()` | This instance's slices of `mjData`, for fast bulk access. Each handle exposes its addresses (`qpos_address`, `dof_address`, ...) in these slices. |
+| `reset(keyframe := "")` | Restore this instance's initial state. |
+| `teleport(transform: Transform3D)` | Move the instance: free root bodies get the new pose and zero velocity; welded roots move with it. |
+| `get_full_name(name) -> String` | Name in the compiled world, with the instance prefix (for `save_mjcf` output and debugging). |
+
+**Placement rules:**
+- **Welded models:** if the model's root bodies have no free joint, they are attached to the world at the instance's transform. Moving the instance node at runtime moves them by updating their `body_pos` / `body_quat`, without recompiling. This is a teleport: contacts don't see a base velocity. A robot on a moving platform should have the platform in MuJoCo (e.g. a slide joint driven by an actuator).
+- **Free-floating models:** a root body with a free joint starts at the instance's transform. Later node transform changes don't affect it; use `teleport()`.
+- **Nesting:** an instance whose nearest `MujocoModel3D` ancestor is reached through a `MujocoAttachment3D` is attached to that attachment's body or site, at its transform relative to the attachment (§6.2). An instance directly under another `MujocoModel3D`, without an attachment in between, is a compile error.
+
+### 5.3 `MujocoAttachment3D` (extends `Node3D`)
+Follows a body or site of its nearest `MujocoModel3D` ancestor, like `BoneAttachment3D` follows a bone.
+
+| Property | Notes |
+|---|---|
+| `body` / `site` | The name to follow; exactly one must be set. |
+| `offset` | Use the node's authored transform as an offset from the body or site (default true). |
+
+- **Updates:** its global transform is set every tick, with physics interpolation for rendering.
+- **Uses:** visual meshes, cameras, lights, gameplay nodes, and nested `MujocoModel3D`s (composition).
+- **In the editor:** attachments snap to the body or site pose of the model's initial state, so scenes can be laid out without running.
+
+### 5.4 Handles
+Lightweight `RefCounted` objects returned by an instance. They stay valid across recompiles; their addresses are updated.
+
+| Handle | Members |
+|---|---|
+| `MujocoBody` | `global_transform`, `linear_velocity`, `angular_velocity` (world frame; writable for free bodies), `get_acceleration()` (as an accelerometer reads it, gravity included), `apply_force(force, position)`, `apply_torque(torque)` (into `xfrc_applied` for the next tick), `get_contacts() -> Array[Dictionary]` (position, normal, force, other body handle or Godot node), `mass`, `inertia` |
+| `MujocoJoint` | `position`, `velocity` (scalar, quaternion or Vector3 by joint type; writable as teleport), `force` (read-only), `limits`, `type`, `qpos_address`, `dof_address` |
+| `MujocoActuator` | `control` (the `ctrl` value applied in the next tick), `control_range`, `force` (read-only) |
+| `MujocoSite` | `global_transform` |
+| `MujocoSensor` | `value: PackedFloat64Array` (from the model's `<sensor>` elements, updated every tick), `type` |
+| `MujocoGeom` | `global_transform`, `size`, `friction` (writable), `collision_layer` / `collision_mask` (writable) |
+
+Writable parameters (friction, damping, gains, mass, ...) are also available through `overrides` and take effect immediately at runtime (§6.5).
+
+**Common to all handles:**
+- `is_valid() -> bool`: false after a recompile removed the element (e.g. its instance was freed). Using an invalid handle is an error, not a crash.
+- **Threads:** handles may be used on the main thread and the physics thread; other threads must not use them.
+
+**Contact signals (opt-in):** `MujocoBody.contact_monitor = true` enables `contact_started(other)` and `contact_ended(other)`, where `other` is a `MujocoBody` handle or the Godot node owning a shared, mirrored or adopted geom. They're emitted after write-back (§7.1, point 6). Off by default, like `RigidBody3D.contact_monitor`, because tracking contact sets costs time.
+
+### 5.5 `MujocoWorld` (extends `Node`), optional
+At most one per `World3D`; a second is an error. Without it, the world uses Project Settings.
+
+| Property | Project Setting | Default | Notes |
+|---|---|---|---|
+| `timestep` | `physics/mujoco/timestep` | 0.002 | MuJoCo substep. Ticks that aren't a whole number of substeps (e.g. under `Engine.time_scale`) carry the remainder to the next tick (§7.1). |
+| `integrator` | `.../integrator` | `IMPLICITFAST` | `EULER`, `RK4`, `IMPLICIT`, `IMPLICITFAST`. |
+| `solver`, `iterations`, `tolerance` | `.../solver`, ... | `NEWTON`, 100, 1e-8 | |
+| `cone`, `impratio` | `.../cone`, `.../impratio` | `PYRAMIDAL`, 1.0 | |
+| `gravity` | — | project gravity | |
+| `step_mode` | `.../step_mode` | `PHYSICS_TICK` | `PHYSICS_TICK` or `MANUAL` (§7.7). |
+| `paused` | — | false | |
+| `share_static_geometry`, `share_layers`, `share_radius` | `.../share_*` | true, layer 1, 0 | §6.4. `share_radius` 0 shares everything on the layers. |
+| `mirror_layers` | `.../mirror_layers` | layer 1 | Layers whose moving Godot bodies get mirrors (§7.3). |
+| `adoptable_layers` | `.../adoptable_layers` | layer 1 | Layers whose `RigidBody3D`s may be adopted (§7.5). |
+| `adoption_pool` | `.../adoption_pool` | `{"box": 8, "sphere": 4, "capsule": 4, "cylinder": 4}` | Spare bodies compiled into the world. |
+| `proxies` | `.../proxies` | true | §7.2. |
+| `threaded` | `.../threaded` | false | §7.6. |
+| `debug_draw` | — | 0 | Flags: geoms, collision geoms, contacts, contact forces, centers of mass, joint axes, interaction volumes, adopted bodies. |
+| `options_source` | — | empty | Optional `NodePath` to a `MujocoModel3D`. Its model's `<option>` values seed every world setting not changed on this node or in Project Settings. |
+| `arena_size` | `.../arena_size` | 0 | MuJoCo's arena (`memory`) in bytes. 0 sizes it automatically from the models' own `<size memory>` values plus headroom for shared geometry, mirrors and the adoption pool. |
+
+**Model options:** a model's own `<option>` (timestep, integrator, ...) is ignored in favour of the world settings, unless the model is the `options_source`. Differences are logged once per model. An explicit source avoids worlds whose physics changes silently when a second robot is added.
+
+| Method | Notes |
+|---|---|
+| `step(substeps := -1)` | `MANUAL` mode: advance N substeps (-1 = one tick) and sync. |
+| `get_sim_time() -> float` | MuJoCo time, independent of wall time. |
+| `reset()` | Every instance to its initial state; adopted bodies released. |
+| `save_mjcf(path) -> Error` | The compiled world as MJCF, to reproduce it in MuJoCo's own `simulate` viewer. |
+| `save_state() -> PackedByteArray` / `load_state(state)` | Full physics state (`mj_getState` / `mj_setState` with `mjSTATE_INTEGRATION`), plus adoption assignments and the substep remainder. Restoring is valid for the same compiled world; a state from another world is rejected. For resets, rewinding and determinism tests. |
+| `get_stats() -> Dictionary` | Step time, substeps, contacts, solver iterations, recompiles, adopted bodies. |
+
+Signals: `compiled`, `compile_failed(message: String)`, `stepped(sim_time: float)`, `body_adopted(body: RigidBody3D)`, `body_released(body: RigidBody3D)`.
+
+The world itself (spec, model, data, sync) is an internal object created on demand per `World3D`, whether or not a `MujocoWorld` node exists.
+
+### 5.6 Building and editing models in code
+`MujocoModel` exposes the `mjSpec` element tree:
+- **Element classes:** `MujocoSpecBody`, `MujocoSpecJoint`, `MujocoSpecGeom`, `MujocoSpecSite`, `MujocoSpecActuator`, `MujocoSpecSensor`, `MujocoSpecEquality`, `MujocoSpecTendon`, `MujocoSpecKeyframe`, `MujocoSpecMesh`, `MujocoSpecMaterial`. Their properties mirror the `mjs*` structs.
+- **Methods:** `get_world_body()`, `find_body(name)` (and the same for each element type), `MujocoSpecBody.add_body()`, `add_joint()`, `add_geom()`, `add_site()`, and so on; `MujocoModel.add_actuator()`, `add_sensor()`, `add_mesh(name, vertices: PackedVector3Array, faces: PackedInt32Array)`; `attach(child: MujocoModel, at: MujocoSpecBody or MujocoSpecSite, prefix: String)`.
+- **Effect:** editing a model's spec marks its instances for recompile (§6.5).
+- **Implementation note:** the bindings are generated from MuJoCo's struct introspection, so they track the pinned MuJoCo version without hand-written accessors.
+
+### 5.7 `MujocoController` (extends `Node`)
+Robot controllers usually run at the substep rate (500–1000 Hz), not the 60 Hz tick. A `MujocoController` child of a `MujocoModel3D` is called between substeps:
+- **Virtual method:** `_substep(model: MujocoModel3D, dt: float)`, called after MuJoCo computes positions and velocities for the substep and before it integrates. Handle reads and `control` writes inside it act on that exact substep.
+- **Thread:** the physics thread by default. Inside `_substep`, only the model's handles and arrays may be used; the scene tree must not be touched.
+- **`thread_safe` property** (default false): the author promises `_substep` follows that rule. `threaded = true` (§7.6) moves controllers to the worker thread only when every controller in the world is `thread_safe`. Otherwise the world steps on the physics thread and warns once, naming the controllers that aren't.
+- **Cost:** GDScript is fine for a few joints at 500 Hz. For heavier control, a controller can be written in C++ or C# through the same virtual method.
+- **Order:** controllers run in tree order. MuJoCo's own actuators (position and velocity drives) need no controller and are the cheapest way to hold joints.
+
+## 6. Building the MuJoCo world
+
+### 6.1 Pipeline
+For each `World3D` with at least one `MujocoModel3D`:
+1. Create an empty root `mjSpec` and apply the world settings.
+2. **Attach instances** to the root world body at their transforms, rotated by `up_axis`, with prefix `<instance path>/` (e.g. `Arm/`). Each instance's model spec is copied first, so instances of one model don't affect each other, and its `overrides` are applied to the copy.
+3. **Attach nested instances** to their attachment's body or site, with the parent's prefix plus their own (`Arm/Gripper/`).
+4. **Add shared static geometry** (§6.4), mirrors (§7.3) and the adoption pool (§7.5) to the root.
+5. `mj_compile`. On failure, emit `compile_failed` with MuJoCo's message and the instance, element and override key involved (each element's `userdata` stores its origin).
+6. Allocate `mjData`, apply keyframes and `initial_joint_positions`, then run `mj_forward`.
+7. Create proxies and visuals (§7.2, §8).
+
+### 6.2 Composition
+- **Attachment point:** a nested instance is attached to the body or site its attachment follows. The attachment frame is the nested instance's transform relative to the `MujocoAttachment3D`, in the parent model's frame.
+- **Attached content:** the child model's world body contents (bodies, and the assets, defaults, actuators, sensors, tendons and equalities they reference) become part of the parent, through `mjs_attach`.
+- **Keyframes belong to instances.** Each instance's initial state comes from a keyframe of its own model (`keyframe`) plus `initial_joint_positions`. After compiling, the world writes each instance's slices of `qpos`, `qvel`, `act`, `ctrl` and mocap poses from its own model's keyframe, read from the instance's spec copy before attachment. Keyframe merging inside `mjs_attach` isn't relied on. A whole-world snapshot is `MujocoWorld.save_state()`.
+- **Free joint on the child root:** a child model whose root has a free joint can't be attached to a body (compile error, unless an override removes the free joint).
+
+### 6.3 Collision filtering
+Godot's `collision_layer` / `collision_mask` and MuJoCo's `contype` / `conaffinity` are the same thing: both are 32-bit, and both make A and B collide if `A.mask & B.layer` or `B.mask & A.layer`. They map one to one.
+- **Model geoms** keep their MJCF bits (MuJoCo's default 1/1 is Godot's layer 1), unless the instance sets an override.
+- **Shared static geoms** keep their Godot body's layers.
+- **Proxies** use their MuJoCo geoms' bits.
+- **Mirrors** don't collide with shared static geoms or other mirrors, which is Godot's job. No collision bit is reserved for this. MuJoCo never collides geoms of bodies welded together, and both shared static geoms (on the world body) and mocap bodies (jointless children of the world) are welded to the world. So those pairs are skipped by MuJoCo itself, and every user layer stays available. M4 verifies this; if a MuJoCo version behaves differently, the fallback is `exclude` pairs, not a reserved bit.
+
+### 6.4 Shared static geometry
+- **Included:** `StaticBody3D` collision shapes on `share_layers`, within `share_radius` of any MuJoCo body if set, in the same `World3D`.
+- **Placement:** fixed geoms on the root world body, at their global transforms.
+- **Changes:** adding or removing a shared static body (tree signals) or moving one (transform change notifications enabled on shared bodies, so nothing is polled) triggers a recompile.
+
+**Shape mapping** (also used for mirrors and adoption):
+
+| Godot shape | MuJoCo geom | Notes |
+|---|---|---|
+| `BoxShape3D` | box | half-extents = size / 2 |
+| `SphereShape3D` | sphere | |
+| `CapsuleShape3D` | capsule | Godot's axis is Y, MuJoCo's is Z: a fixed 90° rotation in the geom frame. Godot's height includes the caps. |
+| `CylinderShape3D` | cylinder | Same rotation. |
+| `ConvexPolygonShape3D` | mesh | Vertices passed in memory; MuJoCo uses the convex hull. |
+| `HeightMapShape3D` | hfield | Static geometry only. |
+| `WorldBoundaryShape3D` | plane | Static geometry only. |
+| `ConcavePolygonShape3D` | — | Not representable. Skipped with a warning naming the node and pointing to convex decomposition (§9.2). |
+
+**Scale:** uniform scale is baked into the geom size. Non-uniform scale is supported for convex meshes (vertices are transformed) and skipped with a warning for primitives.
+
+### 6.5 Runtime changes: what triggers a recompile
+| Change | Handling |
+|---|---|
+| Instance added or removed; `model`, `up_axis`, `keyframe` changed; model reloaded or its spec edited; an override that changes structure (adding or removing elements, changing a geom or joint type); shared static body added, removed or moved; mirrored body added or removed | Recompile at the start of the next tick with `mj_recompile`, keeping the state of joints and bodies that still exist. |
+| Override or handle write of a numeric parameter: geom size (primitives), friction, `solref`, `solimp`, mass, inertia, center of mass, damping, stiffness, armature, limits, gains, ranges; world settings | Written to `mjModel` / `mjOption` directly; derived fields updated (`geom_rbound`, `geom_aabb`, `mj_setConst`). No recompile. |
+| Welded instance moved | Its root bodies' `body_pos` / `body_quat` updated directly. No recompile. |
+| Joint positions and velocities, body velocities, controls, applied forces | Written to `mjData`. |
+
+**Recompiles are logged** with their reason and counted in `get_stats()`. They are meant for occasional changes, like spawning a robot, not every frame. Target: recompiling a world with two robots and a few hundred shared geoms takes under 50 ms.
+
+## 7. Simulation loop and interaction
+
+### 7.1 Order within one tick (`PHYSICS_TICK`)
+The world runs in the scene's physics callback with a low `process_physics_priority`, before user scripts. Godot's physics server steps after the physics callbacks of the same tick. M1 must confirm this order with a test, with `physics/3d/run_on_separate_thread` both off and on.
+1. **Recompile** if changes are pending.
+2. **Adoption pass:** adopt and release bodies (§7.5).
+3. **Inputs from Godot:** mirror poses and velocities (from Godot physics as of the previous step), controls, applied forces, handle writes.
+4. **Step:** add the tick length to an accumulator and run `floor(accumulator / timestep)` substeps, keeping the remainder for the next tick. With the default 60 Hz tick and 2 ms timestep that's a steady 8 substeps; under `Engine.time_scale` the count varies, with no drift. `MujocoController._substep` runs inside each substep (§5.7).
+   - **Mirror poses** come from the end of Godot's previous step, which is in the past for every substep of this tick. They're extrapolated across the substeps with the body's linear and angular velocity, so mirrors don't trail by a tick.
+5. **Write-back:**
+   - attachments, visuals and adopted bodies get their global transforms; physics interpolation smooths rendering, and teleports call `reset_physics_interpolation()`;
+   - proxy targets are set (§7.2);
+   - sensor values and contact data are refreshed.
+6. Emit `stepped`.
+7. **Godot's physics step** (outside the addon) moves Godot bodies against the proxies.
+
+**Latency:** Godot bodies react to MuJoCo bodies with the same-tick poses. MuJoCo sees Godot bodies one tick late. Both are documented.
+
+### 7.2 Proxies (MuJoCo → Godot)
+- **Creation:** for each MuJoCo body with collision geoms, a body in `PhysicsServer3D` with `BODY_MODE_KINEMATIC`. Its shapes come from the geoms (box, sphere, capsule, cylinder, convex mesh map back to Godot shapes; ellipsoids become convex hulls; height fields and planes only occur in shared geometry and get no proxy).
+- **Updates:** its transform is set every tick through `PhysicsServer3D` on the proxy body's RID (kinematic state), never through node properties. Godot derives its velocity, so Godot bodies get pushed correctly.
+- **Why the server path:** with physics on a separate thread, positioning `AnimatableBody3D` nodes from scripts can silently fail to move them (observed in the predecessor demo project with `sync_to_physics` on). Every kinematic update in this addon (proxies, adopted bodies, mirrors' Godot side) goes through the server, and M3 tests it with the separate physics thread on.
+- **Query results:** each proxy reports a `MujocoBody` handle as its collider object (`body_attach_object_instance_id`), so `intersect_ray` and similar queries return something meaningful (`result.collider.name`, `.model`).
+- **No loops:** proxies are never mirrored back into MuJoCo.
+
+### 7.3 Mirrors (Godot → MuJoCo)
+- **Included:** `AnimatableBody3D`, `CharacterBody3D`, and `RigidBody3D`s that aren't adopted, on `mirror_layers`. Each gets a mocap body with its shapes (§6.4 mapping).
+- **Updates:** the mocap pose is set from the body's physics state every tick.
+- **Behaviour in MuJoCo:** mirrors push MuJoCo bodies; MuJoCo doesn't push them back. A robot driving into a door or a Godot crate outside its interaction volume is blocked.
+
+### 7.4 Interaction volumes
+Each instance with `interaction_radius > 0` has an interaction volume: the union of its collision-bearing bodies' bounding spheres, grown by `interaction_radius`. With `debug_draw`, volumes are visible.
+- **Detection:** every tick, `PhysicsDirectSpaceState3D.intersect_shape` with each grown sphere, filtered to `adoptable_layers`.
+- **Cost:** one shape query per body with collision geoms; bounded by the robot's body count, not the scene size.
+
+### 7.5 Adoption (Godot `RigidBody3D` → MuJoCo and back)
+**Per-body policy:** the metadata key `mujoco_adoption` on a `RigidBody3D` chooses how it's adopted. Metadata keeps plain Godot bodies free of addon types.
+
+| Value | Behaviour |
+|---|---|
+| `"approximate"` (default) | Uses a pool spare (below). A single primitive shape maps exactly. Anything else (several shapes, convex meshes) gets the best-fitting primitive: whichever of box, capsule, cylinder or sphere, fitted to the shapes' oriented bounds, has the volume closest to the shapes' convex hull. |
+| `"exact"` | The first adoption recompiles the world once, adding a dedicated body with the exact shapes (convex meshes included), keyed by the body's shapes. Later adoptions of that body, or of any body with identical shapes, reuse it without recompiling. For objects whose shape matters, like grasped tools. |
+| `"never"` | Never adopted; stays mirrored. |
+
+**Adopting** a `RigidBody3D` that enters a volume:
+1. **Pick a spare:** a free pool spare of the chosen primitive type, or the body's dedicated `"exact"` slot. If no spare of that type is free, the body stays mirrored and a warning is logged once.
+2. **Configure the spare:** write the geom size, friction and collision bits into `mjModel`. Mass, center of mass and inertia (principal moments and axes) are copied from the Godot body's actual physics state (`PhysicsDirectBodyState3D`), not recomputed from the approximating shape, so momentum carries over exactly. Then update the derived fields.
+3. **Hand over the state:** copy the pose and velocities into the spare's `qpos` / `qvel`.
+4. **Freeze the Godot body** (`freeze = true`, `freeze_mode = KINEMATIC`) and drive its transform from MuJoCo every tick, through the server like proxies (§7.2). As a frozen kinematic body it still pushes Godot bodies, so it needs no separate proxy.
+
+**Releasing** a body when it has left every interaction volume and moved slower than a threshold for a number of ticks (both settings): unfreeze it, copy its velocities back, and return the spare to the pool. Spares are parked far away with collisions disabled while unused.
+
+**Guarantees:** handovers in either direction conserve linear and angular momentum to floating-point accuracy. Adoption never recompiles, except the one-time `"exact"` setup. `body_adopted` / `body_released` are emitted, and `adopt(body)` / `release(body)` on `MujocoWorld` force a handover.
+
+### 7.6 Threading
+- **Default (`threaded = false`):** MuJoCo steps on the physics callback thread.
+- **`threaded = true`:** MuJoCo steps tick N+1 on a worker thread while the engine continues. Write-back uses double-buffered results, so poses lag one more tick. Inputs are captured at the start of the tick. Requires every `MujocoController` in the world to be `thread_safe` (§5.7); otherwise the world stays on the physics thread and warns.
+- **Rule:** the worker never touches the scene tree or the physics server; only the sync step on the physics thread does.
+
+### 7.7 Manual stepping and determinism
+- **`MANUAL` mode:** MuJoCo advances only in `MujocoWorld.step()`, which also runs the interaction steps (§7.1, points 2–6). Users can run faster or slower than real time, or step-lock to external code.
+- **Determinism:** a world with no mirrors, proxies or adoption is deterministic for identical inputs (MuJoCo on one thread). With interaction, determinism also depends on Godot's physics engine, which is documented as best-effort.
+
+## 8. Visuals
+
+With `visuals = NODES` or `SERVER`, an instance draws its model's visual geoms (those in `visual_groups`) from the compiled `mjModel`:
+- **Meshes** are built as `ArrayMesh`es from MuJoCo's mesh data (vertices, normals, texture coordinates, faces), once per mesh asset, and shared between instances of the same model.
+- **Primitives** use Godot's primitive meshes.
+- **Materials** map MuJoCo `rgba`, texture, `specular`, `shininess` and `reflectance` to `StandardMaterial3D` (approximate). Textures are built from MuJoCo's texture data.
+- **`NODES` (default):** internal `MeshInstance3D` nodes (not saved with the scene), driven like attachments. They're nodes so that Godot features working on nodes (layers, visibility ranges, GI, occlusion, editor picking, other addons, node-based sensors) apply. Typical robots have tens to a few hundred visual geoms, which nodes handle easily.
+- **`SERVER`:** one `RenderingServer` instance per visual geom, with no nodes, and with transforms written in one batch per tick. For models with thousands of visual geoms. Node-based features don't see these visuals, and the inspector says so.
+- **Godot-side visuals** recorded by the importers (§5.1.1, e.g. Collada meshes from a URDF) are instantiated as scenes on internal attachments at their recorded body and pose, so they render exactly like model visuals in both modes.
+- **Overrides:** `visual_layers` (render layers) and `material_override` are instance properties *(tbd)*. Custom visuals go on attachments with `visuals = NONE`.
+
+## 9. Editor support
+
+### 9.1 Tools
+- **Inspector plugin for `MujocoModel3D`:** the model's body, joint, actuator and site tree, with fields that write into `overrides`. Overridden values are highlighted and can be reverted one at a time. A "Reimport model" button reimports the model's source file, to pick up changes to included files and meshes (§5.1.1).
+- **Gizmos:** body frames, joint axes and limit arcs, sites, and the instance's model drawn in its initial state, so scenes can be laid out without running.
+- **Validate:** compiles the `World3D`'s MuJoCo world in the editor and lists errors with instance, element and override key.
+- **Save as MJCF:** on a `MujocoModel`, writes its spec back to a file (the deliberate way to change a source model). On the world, `save_mjcf()`.
+- **Runtime debug draw:** the `debug_draw` flags.
+
+### 9.2 Convex decomposition helper
+An editor tool, and an optional import post-processor, that replaces a `ConcavePolygonShape3D` with several `ConvexPolygonShape3D`s using Godot's V-HACD. The result is cached in the scene as resources, so nothing is decomposed at runtime, and the same colliders serve Godot physics and MuJoCo. Its settings are exposed, and the docs warn that thin architecture may come out slightly bloated.
+
+### 9.3 Behaviour in the editor
+- **The world compiles in the editor but never steps.** Compiling gives gizmos, attachments and visuals the model's initial state (keyframe and `initial_joint_positions`), so scenes can be laid out without running.
+- **Recompiles are debounced** while editing (e.g. while dragging an instance or typing an override), so the editor stays responsive.
+- **Handles are read-only** in the editor. Writes, `step()` and `MujocoController` calls only happen at runtime.
+- **Nothing generated at runtime is saved:** proxies, internal visuals and internal attachments are never written into the scene file.
+
+## 10. Errors and validation
+
+Compilation fails with a message naming the instance, element and override key for:
+- MuJoCo compiler and parser errors;
+- a nested `MujocoModel3D` without a `MujocoAttachment3D` in between, or an attachment naming a missing body or site;
+- a child model with a free root joint attached to a body;
+- a structural override key that doesn't resolve (numeric keys that don't resolve only warn);
+- a mesh that neither MuJoCo nor Godot's importers can load (§5.1.1);
+- a second `MujocoWorld` in one `World3D`.
+
+Runtime warnings, each logged once: the solver hitting its iteration limit; contacts near the buffer limit; more than one recompile per second; the adoption pool running out of a spare type; a model `<option>` that differs from the world settings; a tick length that isn't a whole number of substeps (behaviour is correct, but substeps per tick vary).
+
+## 11. Performance and packaging
+
+### 11.1 Targets, on one desktop CPU core
+- A 7-joint arm with a gripper and about 50 shared static geoms: under 0.5 ms per tick at 2 ms substeps and 60 Hz ticks, including sync.
+- A 30-joint humanoid on terrain: under 2 ms per tick.
+- Sync overhead (proxies, mirrors, attachments, visuals): under 0.1 ms per 10 bodies.
+- `get_stats()` reports the measured times so these can be checked.
+
+### 11.2 Not precluding batched simulation
+Building the world (§6) is separate from stepping it. A future headless mode could create many `mjData` per `mjModel` (or MJX / Warp batches), with one of them rendered.
+
+### 11.3 Packaging
+- **Form:** C++ GDExtension built against `godot-cpp` for the supported Godot 4.x version.
+- **MuJoCo:** links MuJoCo 3.x. The exact version is pinned, because the `mjSpec` API still changes between releases, and the generated spec bindings (§5.6) follow the pin.
+- **Platforms:** Linux x86_64 and arm64 first; Windows and macOS later.
+- **Layout:** `addons/godot_mujoco/` containing `bin/` (extension and `libmujoco`), `godot_mujoco.gdextension`, editor scripts and icons.
+- **Licences:** MuJoCo is Apache-2.0; its licence and notice ship with the addon.
+- **Tests:** every acceptance test in §13 runs headless (`--headless`, no rendering needed for physics) in continuous integration, with the separate physics thread both off and on.
+
+## 12. Alternatives considered
+
+| Alternative | Why not |
+|---|---|
+| **One node per MuJoCo body, joint and actuator, compiled into a spec** (revision 1 of this spec) | Two converters (file → nodes, nodes → spec) to maintain against MuJoCo releases; MJCF features without a node type (tendons, flex, plugins, composites) get lost; the scene and the file can disagree. Keeping the `mjSpec` as the source of truth avoids all three. |
+| **The robot as a `Skeleton3D`** (bodies as bones) | Fast single-node updates and Godot's bone tools, but skinned meshes are poorly supported by systems that need rigid geometry (ray-traced sensors, collision, picking), and attachments are simpler to reason about. |
+| **Runtime resource loaders for model files** (revision 3), with MuJoCo opening mesh files from disk | Fails in exported games: Godot's scene importers (needed for Collada) only exist in the editor, raw mesh files aren't exported by default, and `res://` paths inside a `.pck` aren't files MuJoCo can open. Importing into a self-contained resource with an in-memory file set works everywhere. |
+| **MuJoCo as a `PhysicsServer3DExtension`** (replace Godot physics) | Godot's server API creates, destroys and edits bodies and joints at any time, and its generic joints have no exact MuJoCo counterpart. MuJoCo would recompile constantly, and every Godot physics feature would need reimplementing. |
+| **Contact-force feedback** into Godot rigid bodies, instead of adoption | The robot still feels every Godot object as infinitely heavy. Adoption inside interaction volumes gives correct physics in both directions where it matters. |
+| **MuJoCo for everything**, including props | Every prop added or removed would recompile the world, and gameplay code expects Godot bodies. |
+| **Jolt tuning only** (higher tick rate, more solver steps) | Helps wheeled robots and short chains. It doesn't give exact joints or stiff implicit drives. |
+
+## 13. Milestones and acceptance tests
+
+| Milestone | Scope | Acceptance |
+|---|---|---|
+| **M1 Core** | `MujocoModel` with MJCF and URDF importers (including mesh conversion, §5.1.1), `MujocoModel3D`, the per-`World3D` world, `PHYSICS_TICK` stepping with the substep accumulator, visuals, attachments, handles, Project Settings, editor behaviour (§9.3) | A simple pendulum's period is within 0.5% of analytic for small swings. A MuJoCo Menagerie arm and a quadruped load with their visuals, and their joint trajectories under the same controls match MuJoCo's `simulate` within 1e-6 rad over 5 s. A URDF with Collada visual and collision meshes imports and renders. An exported build (`.pck`) loads and runs the same models with no source files present. The tick-order test passes with the separate physics thread off and on. At `Engine.time_scale = 0.5`, simulated time stays exactly half of wall time over 60 s. |
+| **M2 Composition, editing and control** | Nested instances, `overrides` (compile time and runtime), keyframes, spec editing from code, `save_mjcf`, `MANUAL` mode, `MujocoWorld` settings, `MujocoController`, `save_state` / `load_state`, contact signals | An arm with a gripper composed in Godot behaves like the hand-merged MJCF in `simulate` within tolerance. A runtime damping override takes effect with zero recompiles. The world's `save_mjcf` output reloads in `simulate` and reproduces the trajectory. A `_substep` PD controller runs at 500 Hz and matches the same controller run inside `simulate`. Loading a saved state and replaying the same controls reproduces the trajectory bit for bit. |
+| **M3 Shared geometry and proxies** | Static sharing, shape mapping, collision filtering, proxies, convex decomposition tool | A free-floating MuJoCo box dropped onto shared, decomposed level geometry rests without penetrating more than its margin. A Godot raycast hits a moving arm link and returns its `MujocoBody` handle. A Jolt ball rolled into the arm bounces off it, with the separate physics thread off and on. |
+| **M4 Mirrors** | Mocap mirrors of kinematic and non-adopted rigid Godot bodies | An `AnimatableBody3D` door pushes a free MuJoCo object. A wheeled MuJoCo robot can't drive through a Godot `CharacterBody3D`. MuJoCo reports no contacts between mirrors and shared static geoms, or between two mirrors (§6.3). |
+| **M5 Adoption** | Interaction volumes, pool, handover both ways, adoption policies | The arm grasps a Jolt `RigidBody3D` box inside its volume and lifts it; the released box comes to rest in Godot physics. Momentum is conserved across each handover within 1e-9 relative. No recompiles happen during the test. An `"exact"` convex-mesh tool recompiles once on its first adoption and never again. |
+| **M6 Polish** | Threading, debug draw, inspector plugin, performance targets (§11.1) | Threaded mode behaves identically apart from the documented extra tick of lag. Targets met on the reference machine. |
+
+## 14. Decisions and open questions
+
+### 14.1 Decided (revision 4)
+| # | Question | Decision | Where |
+|---|---|---|---|
+| 1 | How MJCF files are recognized | Imported, not loaded at runtime. `.mjcf` always; `.xml` only with `physics/mujoco/import_xml` on, and then only `<mujoco>` files. | §5.1 |
+| 2 | Model `<option>` conflicts | World settings win; `MujocoWorld.options_source` explicitly picks a model whose options seed the world. Arena size is automatic. | §5.5 |
+| 3 | Visuals for very large models | `visuals = NODES` (default) or `SERVER` (`RenderingServer`, no nodes), chosen per instance. | §5.2, §8 |
+| 4 | Adopting compound or convex bodies | Per-body `mujoco_adoption` metadata: best-fitting primitive by default, `"exact"` with a one-time recompile and cached slot, or `"never"`. | §7.5 |
+| 5 | Reserved collision bit for mirrors | None. Mirrors and static geoms are all welded to the world, which MuJoCo never collides; `exclude` pairs are the fallback. | §6.3 |
+| 6 | Keyframes of composed models | Instances own their initial state; slices are written after compiling, not merged by `mjs_attach`. | §6.2 |
+| 7 | Controller threading | Controllers declare `thread_safe`; threaded stepping only when all do, otherwise it falls back with a warning. | §5.7, §7.6 |
+| 8 | Concave Collada collision meshes | Import option `concave_collision`: `HULL` (default, MuJoCo's semantics) or `DECOMPOSE` (V-HACD pieces). | §5.1.1 |
+| 9 | Reimporting when included files or meshes change | Manual reimport (Import dock, or "Reimport model" in the inspector). Only the main source file reimports automatically. | §5.1.1, §9.1 |
+
+Deciding question 1 also fixed a revision 3 bug: runtime loading couldn't work in exported games (§12).
+
+### 14.2 Open
+None.
