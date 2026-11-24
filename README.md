@@ -80,6 +80,8 @@ $GODOT --headless --path . --fixed-fps 60 res://main.tscn -- --test=pendulum
 | `recompile_hitch`, `mirror_pool` | a runtime recompile happens on a worker without a frame hitch; spawned Godot bodies take pool spares without recompiling |
 | `adopt_grasp`, `adopt_exact` | the arm grasps and lifts an adopted Jolt box and releases it to Godot with its momentum; an `"exact"` tool recompiles once |
 | `perf`, `threaded` | the §11.1 performance targets; threaded stepping equals unthreaded stepping one tick later, bit for bit |
+| `coupling` | a Godot ball hits a free MuJoCo box in zero gravity: momentum conserved over mass ratios 1:2 to 1:100, threaded too, no energy created |
+| `perturb` | `MujocoPerturber`: Ctrl + drag holds a MuJoCo box at the cursor, pulls an arm link, lifts a Godot box; debugger monitors |
 | `decompose_import` | a box dropped into a U-shaped mesh rests inside it with `concave_collision = DECOMPOSE` (on the hull without) |
 | export | the demo exported as a `.pck` runs next to the engine binary with no source model files |
 
@@ -132,6 +134,11 @@ rod.size = PackedFloat64Array([0.02, 0, 0])   # packed arrays keep double precis
   Meshes MuJoCo can't read (Collada, glTF) must be inside the project. They're converted with Godot's importers.
 - **Units and frames:** the MuJoCo world is Godot's world frame (Y up). Z-up models are rotated by
   `up_axis` (default `Z`).
+- **Godot bodies hitting robots:** with `MujocoWorld.coupling = Reaction` (the default), a Godot `RigidBody3D` near a
+  robot is simulated against it by MuJoCo with its real mass, and the reaction comes back to Godot as an impulse:
+  momentum is conserved across the two engines (a 0.1 kg ball no longer launches a 10 kg crate). `Kinematic` keeps
+  the older behaviour, where each engine treats the other's body as infinitely heavy. Each coupling spare costs about
+  10 µs per tick; `coupling_pool` sets how many there are.
 - **Mouse dragging:** add a `MujocoPerturber` node; at runtime Ctrl + left drag pulls any MuJoCo body or Godot
   rigid body toward the cursor with a damped spring (as in MuJoCo's viewer), and the wheel moves the drag plane.
 - **Debugger monitors:** Debugger → Monitors → MuJoCo shows tick, step and sync time, contacts, instances,
@@ -153,6 +160,9 @@ rod.size = PackedFloat64Array([0.02, 0, 0])   # packed arrays keep double precis
 - Joint limit arcs aren't drawn; the `debug_draw` flags stand in for editor gizmos (DECISIONS.md D41).
 - Mesh vertex and face data of a spec element can be set but not read back (no C accessor; DECISIONS.md D22).
 - MuJoCo → Godot momentum at release is exact to ~1e-8, limited by Godot's single-precision body velocities.
+- Reaction coupling covers Godot `RigidBody3D`s touching MuJoCo bodies; kinematic Godot bodies (`AnimatableBody3D`,
+  `CharacterBody3D`) push MuJoCo bodies as infinitely heavy mirrors, as they do in Godot. Contacts between a Godot
+  body and an adopted body are resolved by Godot only.
 - Linux x86_64 only.
 
 ## Licences

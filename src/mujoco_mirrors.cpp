@@ -139,6 +139,11 @@ void MujocoWorldState::mirror_node_removed(Node *p_node) {
 }
 
 void MujocoWorldState::_release_mirror(size_t p_index) {
+	wait_for_model_write(); // a body can be freed while the worker steps (threaded stepping)
+	int coupled_index = _coupled_index(mirrors[p_index].node);
+	if (coupled_index >= 0) {
+		_uncouple(coupled_index);
+	}
 	Mirror &mi = mirrors[p_index];
 	if (m && d) {
 		for (int g : mi.geoms) {

@@ -58,6 +58,8 @@ struct WorldSettings {
 	bool threaded = false; // SPEC §7.6
 	int64_t release_ticks = 30;
 	bool background_recompile = true;
+	int coupling = 1; // 0 KINEMATIC, 1 REACTION (DECISIONS.md D53)
+	Dictionary coupling_pool; // primitive type name -> spare count
 
 	static WorldSettings from_project_settings();
 	static void register_project_settings();
@@ -184,6 +186,17 @@ public:
 		int qpos = -1;
 		int dof = -1;
 		bool used = false;
+		std::vector<Frame> geom_local; // exact slots: the geoms' compiled poses on the Godot body
+	};
+
+	// Reaction coupling (DECISIONS.md D53): free spares for Godot rigid bodies near MuJoCo bodies.
+	struct CoupleSlot {
+		int type = -1; // mjtGeom
+		int body = -1;
+		int qpos = -1;
+		int dof = -1;
+		int geom = -1;
+		bool used = false;
 	};
 
 	// Background recompiles (SPEC §6.5): prepared on the main thread, compiled on a worker,
@@ -200,6 +213,7 @@ public:
 		std::vector<StaticWatch> static_watched;
 		std::vector<PoolSlot> slots;
 		std::vector<AdoptSlot> adopt_slots;
+		std::vector<CoupleSlot> couple_slots;
 		std::vector<std::pair<String, ObjectID>> static_geoms;
 		std::vector<MirrorRecord> mirror_records;
 		std::vector<MujocoModel3D *> order, failed;
@@ -221,6 +235,7 @@ public:
 		int slot = -1;
 		int quiet_ticks = 0;
 		bool in_volume = true;
+		Frame P; // the spare's frame on the Godot body: its center of mass and principal axes
 	};
 	std::vector<Adopted> adopted;
 	// An adopted body carried across a recompile.
@@ -239,6 +254,29 @@ public:
 	Dictionary last_handover; // momentum check of the last handover (tests, debugging)
 	int64_t adoptions = 0;
 	int64_t releases = 0;
+
+	// Reaction coupling (DECISIONS.md D53): a Godot rigid body near MuJoCo bodies is represented by a
+	// free spare with its mass and inertia instead of a massless mocap mirror. Each tick the spare
+	// starts from the Godot body's state, MuJoCo resolves the contacts with both masses, and the
+	// spare's momentum change goes back to the Godot body as an impulse.
+	std::vector<CoupleSlot> couple_slots;
+	struct Coupled {
+		ObjectID node;
+		RID rid;
+		int slot = -1;
+		double mass = 0;
+		double radius = 0;
+		mjtNum v0[3] = { 0, 0, 0 }; // center of mass velocity when the step started
+		mjtNum L0[3] = { 0, 0, 0 }; // angular momentum about the center of mass then
+		bool started = false; // a step has run from v0 / L0
+		int far_ticks = 0;
+		Frame P; // the spare's frame on the Godot body (center of mass, principal axes)
+		std::vector<RID> exceptions; // Godot collision exceptions (proxies, adopted bodies)
+	};
+	std::vector<Coupled> coupled;
+	bool warned_couple_pool_empty = false;
+	int64_t couplings = 0;
+	Vector3 last_coupling_impulse; // sum of the impulses applied in the last tick (tests, debugging)
 	// Old models, data and specs from swaps, freed off the main thread by the next compile job.
 	std::vector<mjModel *> garbage_models;
 	std::vector<mjData *> garbage_data;
@@ -370,6 +408,14 @@ private:
 	int _mirror_index(ObjectID p_node) const;
 	void _add_pool_spares(mjSpec *p_spec);
 	void _bind_pool_spares();
+	void _add_coupling_slots(mjSpec *p_spec, const std::vector<String> &p_mirror_bodies);
+	void _bind_coupling_slots();
+	void _couple_begin(mjData *p_data);
+	void _couple_end(mjData *p_data);
+	bool _couple(size_t p_mirror);
+	void _uncouple(size_t p_index);
+	void _uncouple_all();
+	int _coupled_index(ObjectID p_node) const;
 	void _add_adoption_slots(mjSpec *p_spec);
 	void _bind_adoption_slots();
 	void _adoption_pass();

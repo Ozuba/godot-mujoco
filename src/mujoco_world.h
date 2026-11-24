@@ -112,6 +112,10 @@ public:
 	int64_t get_release_ticks() const { return values.release_ticks; }
 	void set_threaded(bool p_v);
 	bool get_threaded() const { return values.threaded; }
+	void set_coupling(int p_v);
+	int get_coupling() const { return values.coupling; }
+	void set_coupling_pool(const Dictionary &p_v);
+	Dictionary get_coupling_pool() const { return values.coupling_pool; }
 	bool adopt(Node *p_body);
 	void release(Node *p_body);
 	Array get_adopted_bodies() const;

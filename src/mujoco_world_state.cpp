@@ -10,6 +10,7 @@
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/performance.hpp>
+#include <godot_cpp/classes/rigid_body3d.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/physics_server3d.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
@@ -54,6 +55,17 @@ static const char *S_ADOPTION_POOL = "physics/mujoco/adoption_pool";
 static const char *S_RELEASE_SPEED = "physics/mujoco/release_speed";
 static const char *S_RELEASE_TICKS = "physics/mujoco/release_ticks";
 static const char *S_THREADED = "physics/mujoco/threaded";
+static const char *S_COUPLING = "physics/mujoco/coupling";
+static const char *S_COUPLING_POOL = "physics/mujoco/coupling_pool";
+
+static Dictionary default_coupling_pool() {
+	Dictionary d;
+	d["box"] = 4;
+	d["sphere"] = 4;
+	d["capsule"] = 2;
+	d["cylinder"] = 2;
+	return d;
+}
 
 static Dictionary default_adoption_pool() {
 	Dictionary d;
@@ -112,6 +124,8 @@ void WorldSettings::register_project_settings() {
 	add_setting(S_RELEASE_SPEED, 0.05, Variant::FLOAT, PROPERTY_HINT_RANGE, "0,10,0.001,or_greater,suffix:m/s");
 	add_setting(S_RELEASE_TICKS, 30, Variant::INT, PROPERTY_HINT_RANGE, "1,600,1,or_greater");
 	add_setting(S_THREADED, false, Variant::BOOL);
+	add_setting(S_COUPLING, 1, Variant::INT, PROPERTY_HINT_ENUM, "Kinematic,Reaction");
+	add_setting(S_COUPLING_POOL, default_coupling_pool(), Variant::DICTIONARY);
 }
 
 WorldSettings WorldSettings::from_project_settings() {
@@ -138,6 +152,8 @@ WorldSettings WorldSettings::from_project_settings() {
 	s.release_speed = ps->get_setting(S_RELEASE_SPEED, 0.05);
 	s.release_ticks = ps->get_setting(S_RELEASE_TICKS, 30);
 	s.threaded = ps->get_setting(S_THREADED, false);
+	s.coupling = ps->get_setting(S_COUPLING, 1);
+	s.coupling_pool = ps->get_setting(S_COUPLING_POOL, default_coupling_pool());
 	double g = ps->get_setting("physics/3d/default_gravity", 9.8);
 	Vector3 gv = ps->get_setting("physics/3d/default_gravity_vector", Vector3(0, -1, 0));
 	s.gravity = gv * g;
@@ -227,6 +243,7 @@ MujocoWorldState::~MujocoWorldState() {
 
 void MujocoWorldState::free_server_objects() {
 	wait_step();
+	_uncouple_all(); // its collision exceptions name the proxies
 	_free_proxies();
 	if (PhysicsServer3D *ps = PhysicsServer3D::get_singleton()) {
 		for (KeyValue<String, RID> &kv : proxy_shape_cache) {
@@ -708,6 +725,7 @@ void MujocoWorldState::_prepare_compile() {
 	std::swap(static_watched, job.static_watched);
 	std::swap(mirror_slots, job.slots);
 	std::swap(adopt_slots, job.adopt_slots);
+	std::swap(couple_slots, job.couple_slots);
 
 	bindings.clear();
 	_resolve_settings();
@@ -920,6 +938,15 @@ void MujocoWorldState::_prepare_compile() {
 	if (!editor && can_adopt) {
 		_add_adoption_slots(root);
 	}
+	// Free spares for reaction coupling (DECISIONS.md D53), after every body they must not touch.
+	couple_slots.clear();
+	if (!editor && settings.coupling == 1 && settings.mirror_layers != 0 && !bindings.empty()) {
+		std::vector<String> mirror_bodies;
+		for (const MirrorRecord &mr : mirror_records) {
+			mirror_bodies.push_back(mr.body_name);
+		}
+		_add_coupling_slots(root, mirror_bodies);
+	}
 
 
 	job.static_geoms = static_geoms;
@@ -934,6 +961,7 @@ void MujocoWorldState::_prepare_compile() {
 	std::swap(static_watched, job.static_watched);
 	std::swap(mirror_slots, job.slots);
 	std::swap(adopt_slots, job.adopt_slots);
+	std::swap(couple_slots, job.couple_slots);
 }
 
 // Transforms the world-referenced points of a flex position vector (x y z per entry) by a pose.
@@ -1121,6 +1149,7 @@ void MujocoWorldState::_finish_compile() {
 		old_mirror_nodes.push_back(mi.node);
 	}
 	std::vector<AdoptCarry> adopt_carry;
+	_uncouple_all(); // coupled again by the next tick, in the new model
 	_capture_adopted(adopt_carry);
 
 	_free_compiled(_use_background()); // freeing a robot's model takes milliseconds: deferred
@@ -1132,6 +1161,7 @@ void MujocoWorldState::_finish_compile() {
 	static_watched = std::move(job.static_watched);
 	mirror_slots = std::move(job.slots);
 	adopt_slots = std::move(job.adopt_slots);
+	couple_slots = std::move(job.couple_slots);
 	m = job.m;
 	job.m = nullptr;
 	std::vector<std::pair<String, ObjectID>> static_geoms = std::move(job.static_geoms);
@@ -1236,6 +1266,7 @@ void MujocoWorldState::_finish_compile() {
 	}
 	_bind_pool_spares();
 	_bind_adoption_slots();
+	_bind_coupling_slots();
 	_restore_adopted(adopt_carry); // adopted bodies keep going in the new model
 	// Bodies mirrored from the pool while the compile ran: mirror them again in the new model.
 	for (ObjectID id : old_mirror_nodes) {
@@ -1679,6 +1710,7 @@ void MujocoWorldState::_advance(int p_substeps) {
 	g_stepping = this;
 	g_step_data = d;
 	_read_mirrors();
+	_couple_begin(d);
 	for (int i = 0; i < p_substeps; i++) {
 		_place_mirrors(d, i * m->opt.timestep);
 		mj_step(m, d);
@@ -1698,6 +1730,7 @@ void MujocoWorldState::_advance(int p_substeps) {
 	if (p_substeps > 0) {
 		mj_forward(m, d);
 	}
+	_couple_end(d);
 	_drive_adopted();
 	// Applied forces act for one tick, like RigidBody3D.apply_force (SPEC §5.4).
 	mju_zero(d->xfrc_applied, 6 * m->nbody);
@@ -1978,8 +2011,38 @@ Error MujocoWorldState::save_mjcf(const String &p_path) {
 	String dir = abs.get_base_dir();
 	DirAccess::make_dir_recursive_absolute(dir);
 	char err[1024] = "";
-	if (mj_saveXML(root, abs.utf8().get_data(), err, sizeof(err)) != 0) {
-		ERR_FAIL_V_MSG(ERR_FILE_CANT_WRITE, "save_mjcf: " + String::utf8(err));
+	// Without the integration's internal bodies (pool spares, adoption and coupling slots, and their
+	// exclude pairs): the file is the user's world, for MuJoCo's own tools.
+	mjSpec *copy = mj_copySpec(root);
+	ERR_FAIL_NULL_V_MSG(copy, ERR_CANT_CREATE, "save_mjcf: could not copy the world spec.");
+	auto internal = [](const char *p_name) {
+		String n = String::utf8(p_name ? p_name : "");
+		return n.begins_with("__pool/") || n.begins_with("__adopt/");
+	};
+	std::vector<mjsElement *> doomed;
+	for (mjsElement *e = mjs_firstElement(copy, mjOBJ_EXCLUDE); e; e = mjs_nextElement(copy, e)) {
+		mjsExclude *x = mjs_asExclude(e);
+		if (internal(mjs_getString(x->bodyname1)) || internal(mjs_getString(x->bodyname2))) {
+			doomed.push_back(e);
+		}
+	}
+	for (mjsElement *e = mjs_firstElement(copy, mjOBJ_BODY); e; e = mjs_nextElement(copy, e)) {
+		if (internal(mjs_getString(mjs_getName(e)))) {
+			doomed.push_back(e);
+		}
+	}
+	for (mjsElement *e : doomed) {
+		mjs_delete(copy, e);
+	}
+	mjModel *cm = mj_compile(copy, &vfs);
+	int saved = cm ? mj_saveXML(copy, abs.utf8().get_data(), err, sizeof(err)) : -1;
+	String compile_err = cm ? String() : String::utf8(mjs_getError(copy));
+	if (cm) {
+		mj_deleteModel(cm);
+	}
+	mj_deleteSpec(copy);
+	if (saved != 0) {
+		ERR_FAIL_V_MSG(ERR_FILE_CANT_WRITE, "save_mjcf: " + (compile_err.is_empty() ? String::utf8(err) : compile_err));
 	}
 	// The saved file references the models' files by their world VFS names; write them alongside.
 	HashMap<String, bool> written;
@@ -2097,6 +2160,9 @@ Dictionary MujocoWorldState::get_stats() const {
 	s["mirror_pool_free"] = free_slots;
 	s["mirror_pool_assignments"] = pool_assignments;
 	s["adopted"] = (int64_t)adopted.size();
+	s["coupled"] = (int64_t)coupled.size();
+	s["couplings"] = couplings;
+	s["coupling_impulse"] = last_coupling_impulse;
 	s["adoptions"] = adoptions;
 	s["releases"] = releases;
 	int64_t free_adopt = 0;
@@ -2168,6 +2234,7 @@ static const struct {
 	{ "MuJoCo/Mirrors", "mirrors", 1, Performance::MONITOR_TYPE_QUANTITY },
 	{ "MuJoCo/Proxies", "proxies", 1, Performance::MONITOR_TYPE_QUANTITY },
 	{ "MuJoCo/Adopted", "adopted", 1, Performance::MONITOR_TYPE_QUANTITY },
+	{ "MuJoCo/Coupled", "coupled", 1, Performance::MONITOR_TYPE_QUANTITY },
 	{ "MuJoCo/Recompiles", "recompiles", 1, Performance::MONITOR_TYPE_QUANTITY },
 	{ "MuJoCo/Solver iterations", "solver_iterations", 1, Performance::MONITOR_TYPE_QUANTITY },
 };

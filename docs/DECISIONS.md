@@ -598,3 +598,44 @@ spatial tendon, against the same models in standalone MuJoCo 4.0.1.
   instances, mirrors, proxies, adopted, recompiles, solver iterations), summed over worlds, registered at runtime when
   the server connects to the scene tree and removed when the root leaves it (the server outlives `Performance` at
   shutdown).
+
+### D53. Reaction coupling, and two bugs it exposed
+**Coupling.** Before this, a Godot body touching a robot was resolved twice: in Godot against the robot's kinematic
+proxy, and in MuJoCo by its massless mocap mirror, each engine treating the other's body as infinitely heavy. In zero
+gravity a 0.1 kg Godot ball hitting a free 10 kg MuJoCo box gave the box 38 times the ball's momentum and 14 times its
+energy (`tests/coupling`, `--coupling=0`). Now (`coupling = REACTION`, default):
+- A dynamic `RigidBody3D` whose mirror comes within reach of a MuJoCo body (bounding spheres plus a speed margin) is
+  coupled: a free spare from `coupling_pool` takes its fitted primitive shape, mass and inertia (from Godot's physics
+  state, as adoption does) and has gravity compensated (Godot applies gravity). Its mirror stops colliding; Godot stops
+  resolving it against the proxies and adopted bodies (collision exceptions).
+- Each tick the spare starts from the Godot body's state; MuJoCo resolves its contacts with MuJoCo bodies using both
+  masses; the spare's change of linear and angular momentum is applied to the Godot body as impulses before Godot's
+  step. MuJoCo's contact forces are equal and opposite, so momentum is conserved exactly across the engines. Threaded,
+  the impulse arrives one tick later, like everything else threaded.
+- Spares excluded from touching the world body (shared static geometry), mirrors, adoption slots and each other (exclude
+  pairs): Godot resolves those contacts. Ten ticks out of reach uncouple it. Adoption takes over a coupled body.
+- Measured (`tests/coupling`, zero gravity, ball at 2 m/s): mass ratios 1:2 (threaded and not), 50:1 and 1:100 conserve
+  momentum to ≤ 7.5e-8 and never create energy (MuJoCo's default soft contacts are fairly inelastic: 0.33–0.98 of the
+  energy remains). The Jolt ball now comes back from the arm at 0.33 m/s instead of 0.72: the arm takes momentum.
+- Cost: each spare is a free body (6 dofs) compiled into every world that has instances and mirrors, about 10 µs per
+  tick each (the humanoid scene: 306 → 425 µs with the default 12). They are compiled eagerly so spawning never
+  recompiles; `coupling_pool` sizes them and `coupling = KINEMATIC` removes them. MuJoCo 4's tree sleeping could make
+  parked spares free, but it is a global switch and has no public wake call, so it isn't used.
+
+**Bug 1, adoption has used the wrong mass since M5.** MuJoCo 4 caches mass properties: writing `body_mass` and
+`body_inertia` at runtime has no effect until `dof_M0` (and the subtree masses) are updated; MuJoCo's own `mj_setConst`
+does it. And a free body compiled as "simple" gets a diagonal-only mass-matrix sparsity, so an off-centre or rotated
+inertia can't be represented at all. Adopted bodies were therefore simulated with their spare's compiled mass (a 5 cm
+primitive at MuJoCo's default density), not the Godot body's. The adoption momentum check didn't catch it because it
+computed momentum from the model's fields, not from the dynamics. Fix: `set_free_body_mass()` writes every cached
+field, and spares (adoption and coupling) put their frame at the Godot body's center of mass along its principal axes,
+so they stay simple bodies (MuJoCo's fast path) and their diagonal inertia is exact; their geoms are placed relative to
+that frame and poses convert through it. Verified against compiled reference models in MuJoCo's Python bindings, and by
+the coupling test's momentum balance (which depends on the dynamics, not the fields).
+
+**Bug 2, broadphase boxes in the wrong frame.** `refresh_body_collision()` (geom overrides, pool spares) wrote BVH
+boxes in the body frame; MuJoCo's are in the body's inertial frame. For robot links with an offset center of mass,
+geom overrides could make MuJoCo miss contacts. It now transforms into the inertial frame.
+
+**Also:** `save_mjcf()` leaves out the integration's internal bodies (pools, slots) and their exclude pairs, so the
+file is the user's world. Mirror release and uncoupling wait for a threaded step in flight before writing `mjModel`.

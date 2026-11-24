@@ -208,23 +208,29 @@ void refresh_body_collision(mjModel *m, int body) {
 	int contype = 0, conaffinity = 0;
 	mjtNum margin = 0;
 	int g0 = m->body_geomadr[body], gn = m->body_geomnum[body];
-	// Each geom's bounding box in the body frame.
+	// Each geom's bounding box in the body's inertial frame, which is the frame MuJoCo's BVH uses
+	// (it equals the body frame only when the inertia isn't offset or rotated).
 	std::vector<mjtNum> boxes(6 * MAX(gn, 1), 0);
 	mjtNum lo[3] = { mjMAXVAL, mjMAXVAL, mjMAXVAL }, hi[3] = { -mjMAXVAL, -mjMAXVAL, -mjMAXVAL };
+	mjtNum Ri[9];
+	mju_quat2Mat(Ri, m->body_iquat + 4 * body);
 	for (int k = 0; k < gn; k++) {
 		int g = g0 + k;
 		contype |= m->geom_contype[g];
 		conaffinity |= m->geom_conaffinity[g];
 		margin = mju_max(margin, m->geom_margin[g] + m->geom_gap[g]);
-		mjtNum R[9], c[3];
-		mju_quat2Mat(R, m->geom_quat + 4 * g);
+		mjtNum Rg[9], R[9], c[3], rel[3], pos[3];
+		mju_quat2Mat(Rg, m->geom_quat + 4 * g);
+		mju_mulMatTMat(R, Ri, Rg, 3, 3, 3); // geom frame -> inertial frame
+		mju_sub3(rel, m->geom_pos + 3 * g, m->body_ipos + 3 * body);
+		mju_mulMatTVec3(pos, Ri, rel);
 		mju_mulMatVec3(c, R, m->geom_aabb + 6 * g);
 		for (int i = 0; i < 3; i++) {
 			mjtNum h = 0;
 			for (int j = 0; j < 3; j++) {
 				h += mju_abs(R[3 * i + j]) * m->geom_aabb[6 * g + 3 + j];
 			}
-			boxes[6 * k + i] = m->geom_pos[3 * g + i] + c[i];
+			boxes[6 * k + i] = pos[i] + c[i];
 			boxes[6 * k + 3 + i] = h;
 			lo[i] = mju_min(lo[i], boxes[6 * k + i] - h);
 			hi[i] = mju_max(hi[i], boxes[6 * k + i] + h);
@@ -343,5 +349,40 @@ void refresh_model_constants(mjModel *m, mjData *d) {
 		mj_forward(m, d);
 	}
 }
+
+} // namespace godot_mujoco
+
+namespace godot_mujoco {
+
+void set_free_body_mass(mjModel *m, int body, int dof, double mass, const mjtNum inertia[3], const mjtNum ipos[3], const mjtNum iquat[4]) {
+	double old_mass = m->body_mass[body];
+	m->body_mass[body] = mass;
+	mju_copy3(m->body_inertia + 3 * body, inertia);
+	mju_copy3(m->body_ipos + 3 * body, ipos);
+	mju_copy4(m->body_iquat + 4 * body, iquat);
+	m->body_subtreemass[body] = mass; // spares have no children
+	m->body_subtreemass[0] += mass - old_mass;
+	// dof_M0: the mass-matrix diagonal of the free joint (linear in world, angular in the body
+	// frame): m, m, m and the diagonal of the inertia about the body origin.
+	mjtNum R[9], D[9] = { 0 }, tmp[9], Io[9];
+	mju_quat2Mat(R, iquat);
+	for (int i = 0; i < 3; i++) {
+		D[4 * i] = inertia[i];
+	}
+	mju_mulMatMat(tmp, R, D, 3, 3, 3);
+	mju_mulMatMatT(Io, tmp, R, 3, 3, 3);
+	double cc = mju_dot3(ipos, ipos);
+	for (int i = 0; i < 3; i++) {
+		m->dof_M0[dof + i] = mass;
+		m->dof_M0[dof + 3 + i] = Io[4 * i] + mass * (cc - ipos[i] * ipos[i]);
+	}
+	double mean_inertia = (inertia[0] + inertia[1] + inertia[2]) / 3.0;
+	m->body_invweight0[2 * body] = 1.0 / mass;
+	m->body_invweight0[2 * body + 1] = mean_inertia > 0 ? 1.0 / mean_inertia : 0;
+	for (int k = 0; k < 6; k++) {
+		m->dof_invweight0[dof + k] = k < 3 ? 1.0 / mass : m->body_invweight0[2 * body + 1];
+	}
+}
+
 
 } // namespace godot_mujoco

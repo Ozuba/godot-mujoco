@@ -50,4 +50,10 @@ void update_geom_bounds(mjModel *m, int g);
 // compile time and must follow, or the change is ignored by collision detection.
 void refresh_body_collision(mjModel *m, int body);
 
+// Sets a free body's mass properties at runtime, with every field MuJoCo caches from them
+// (subtree masses, dof_M0, inverse weights); body_mass alone has no effect in MuJoCo 4. A body
+// compiled as "simple" has a diagonal-only mass-matrix sparsity: keep ipos at zero and iquat at
+// identity for those (spares put their frame on the principal axes instead; DECISIONS.md D53).
+void set_free_body_mass(mjModel *m, int body, int dof, double mass, const mjtNum inertia[3], const mjtNum ipos[3], const mjtNum iquat[4]);
+
 } // namespace godot_mujoco

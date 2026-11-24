@@ -206,6 +206,15 @@ def main():
     r = run_test("decompose_import")
     add("M6 import option: decompose concave meshes", r, "U-shaped mesh in %s pieces: box rests at %.3f m inside the U (hull: on top, %.3f m)" % (
         r.get("pieces"), r.get("decomposed_box_y", 0), r.get("hull_box_y", 0)) if "pieces" in r else "")
+    # Reaction coupling: momentum across the engines, over mass ratios, threaded too.
+    cases = [("1", "2", "0"), ("1", "2", "1"), ("10", "0.2", "0"), ("0.1", "10", "0")]
+    rs = [run_test("coupling", ["--coupling=1", "--ball_mass=" + a, "--box_mass=" + b, "--threaded=" + t]) for a, b, t in cases]
+    rk = run_test("coupling", ["--coupling=0", "--ball_mass=0.1", "--box_mass=10"])
+    ok = all(x.get("passed") for x in rs)
+    worst = max((x.get("momentum_rel_error", 1) for x in rs), default=1)
+    emax = max((x.get("energy_ratio", 9) for x in rs), default=9)
+    add("Reaction coupling conserves momentum", {"passed": ok}, "4 cases (mass ratios 1:2 threaded and not, 50:1, 1:100): momentum error <= %.1e, energy x%.2f at most; kinematic coupling at 1:100: momentum x%.0f, energy x%.0f" % (
+        worst, emax, 1 + rk.get("momentum_rel_error", 0), rk.get("energy_ratio", 0)))
     r = run_test("perturb")
     add("Mouse drag (MujocoPerturber), monitors", r, "box held at the cursor by %.2f N (weight 9.81), arm link pulled with %.0f N, Godot box lifted to %.2f m; monitors %s" % (
         r.get("force_close_to_weight", 0), (r.get("arm_pulled") or [0, 0])[1], r.get("godot_box_lifted", 0), r.get("monitors_registered")) if "force_close_to_weight" in r else "")
