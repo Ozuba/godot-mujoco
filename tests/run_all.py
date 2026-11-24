@@ -119,6 +119,10 @@ def main():
         "visual nodes: panda %s, go2 %s; collada_arm %s Godot scenes" % (
             r.get("panda", {}).get("mesh_nodes"), r.get("go2", {}).get("mesh_nodes"), r.get("collada_scene_visuals")) if r.get("passed") else "")
 
+    r = run_test("api")
+    add("Handles and instance API", r, "rest contacts %s, normal force %.3f N, accel %s; teleport, reset, recompile-keeps-state, handle invalidation" % (
+        r.get("contacts"), r.get("contact_force_balances_weight", 0), r.get("body_acceleration_world")) if r.get("passed") else "")
+
     if a.skip_render:
         rows.append(("Models render (windowed)", None, "skipped"))
     else:

@@ -55,6 +55,7 @@ $GODOT --headless --path . --fixed-fps 60 res://main.tscn -- --test=pendulum
 | `pendulum` | period within 0.5% of the analytic value |
 | `compare` + `tests/reference.py` | Panda and Go2 joint trajectories under the same controls match the official MuJoCo bindings within 1e-6 rad over 5 s |
 | `import_models`, `render_models` | the Menagerie models and the Collada URDF import, build visuals, simulate and render |
+| `api` | handles and instance methods: contacts, sensors, forces, teleport, reset, state kept across a runtime recompile, invalid handles after removal |
 | `tick_order` | MuJoCo steps before Godot's physics server in the same tick, with the separate physics thread off and on |
 | `time_scale` | at `Engine.time_scale = 0.5`, MuJoCo time is exactly half of physics time over 60 s |
 | editor (`addons/mujoco_editor_test`) | SPEC §9.3 in the real editor: compiles, never steps, read-only handles, debounced recompiles, nothing generated saved |
