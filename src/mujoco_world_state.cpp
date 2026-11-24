@@ -9,6 +9,7 @@
 
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/performance.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/physics_server3d.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
@@ -2128,6 +2129,8 @@ void MujocoServer::free_singleton() {
 MujocoServer::MujocoServer() {}
 
 MujocoServer::~MujocoServer() {
+	// No _remove_monitors() here: the server is freed when the extension unloads, after Godot has
+	// freed Performance. The monitors are removed when the scene tree shuts down (_add_monitors).
 	for (KeyValue<uint64_t, MujocoWorldState *> &kv : worlds) {
 		delete kv.value;
 	}
@@ -2146,6 +2149,67 @@ void MujocoServer::connect_tree(SceneTree *p_tree) {
 	// Shared static geometry follows bodies and shapes entering and leaving the tree (SPEC §6.4).
 	tree->connect("node_added", callable_mp(this, &MujocoServer::_on_node_added));
 	tree->connect("node_removed", callable_mp(this, &MujocoServer::_on_node_removed));
+	_add_monitors();
+}
+
+// Godot debugger monitors (Debugger > Monitors > MuJoCo), summed over the worlds. Runtime only: the
+// editor never steps.
+static const struct {
+	const char *id;
+	const char *key;
+	double scale;
+	Performance::MonitorType type;
+} MONITORS[] = {
+	{ "MuJoCo/Tick", "tick_time_usec", 1e-6, Performance::MONITOR_TYPE_TIME },
+	{ "MuJoCo/Step", "step_time_usec", 1e-6, Performance::MONITOR_TYPE_TIME },
+	{ "MuJoCo/Sync", "sync_time_usec", 1e-6, Performance::MONITOR_TYPE_TIME },
+	{ "MuJoCo/Contacts", "contacts", 1, Performance::MONITOR_TYPE_QUANTITY },
+	{ "MuJoCo/Instances", "instances", 1, Performance::MONITOR_TYPE_QUANTITY },
+	{ "MuJoCo/Mirrors", "mirrors", 1, Performance::MONITOR_TYPE_QUANTITY },
+	{ "MuJoCo/Proxies", "proxies", 1, Performance::MONITOR_TYPE_QUANTITY },
+	{ "MuJoCo/Adopted", "adopted", 1, Performance::MONITOR_TYPE_QUANTITY },
+	{ "MuJoCo/Recompiles", "recompiles", 1, Performance::MONITOR_TYPE_QUANTITY },
+	{ "MuJoCo/Solver iterations", "solver_iterations", 1, Performance::MONITOR_TYPE_QUANTITY },
+};
+
+void MujocoServer::_add_monitors() {
+	Performance *perf = Performance::get_singleton();
+	if (monitors_added || !perf || Engine::get_singleton()->is_editor_hint()) {
+		return;
+	}
+	for (const auto &mon : MONITORS) {
+		if (!perf->has_custom_monitor(mon.id)) {
+			Array args;
+			args.push_back(String(mon.key));
+			args.push_back(mon.scale);
+			perf->add_custom_monitor(mon.id, callable_mp(this, &MujocoServer::_monitor), args, mon.type);
+		}
+	}
+	monitors_added = true;
+	if (tree && tree->get_root()) {
+		tree->get_root()->connect("tree_exiting", callable_mp(this, &MujocoServer::_remove_monitors), Object::CONNECT_ONE_SHOT);
+	}
+}
+
+void MujocoServer::_remove_monitors() {
+	Performance *perf = Performance::get_singleton();
+	if (!monitors_added || !perf) {
+		return;
+	}
+	for (const auto &mon : MONITORS) {
+		if (perf->has_custom_monitor(mon.id)) {
+			perf->remove_custom_monitor(mon.id);
+		}
+	}
+	monitors_added = false;
+}
+
+double MujocoServer::_monitor(const String &p_key, double p_scale) const {
+	double sum = 0.0;
+	for (const KeyValue<uint64_t, MujocoWorldState *> &kv : worlds) {
+		sum += (double)kv.value->get_stats().get(p_key, 0.0);
+	}
+	return sum * p_scale;
 }
 
 void MujocoServer::_on_static_shape_changed() {

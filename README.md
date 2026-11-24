@@ -90,7 +90,8 @@ $GODOT --headless --path . --fixed-fps 60 res://main.tscn -- --test=pendulum
 
 - **`interaction.tscn`** shows MuJoCo and Godot physics interacting: the Panda picks Godot boxes off a pedestal and
   drops them into a Godot bin (adopted while held); Godot balls rain on a Go2 holding its stance (proxies and
-  mirrors); a Godot turnstile sweeps MuJoCo crates around a Godot pen. Left click throws balls, right drag orbits,
+  mirrors); a Godot turnstile sweeps MuJoCo crates around a Godot pen. Left click throws balls, Ctrl + left drag
+  grabs any robot link, crate or ball (a `MujocoPerturber` node), right drag orbits,
   the wheel zooms, 1/2/3/0 pick a view, F1 toggles debug draw (collision geoms, contacts, forces, adopted bodies),
   P pauses. Run it with `$GODOT --path demo res://interaction.tscn`. The stations are nodes in the scene
   (`PickAndPlace`, `BallRain`, `TurnstilePen`), editable in the editor.
@@ -131,6 +132,10 @@ rod.size = PackedFloat64Array([0.02, 0, 0])   # packed arrays keep double precis
   Meshes MuJoCo can't read (Collada, glTF) must be inside the project. They're converted with Godot's importers.
 - **Units and frames:** the MuJoCo world is Godot's world frame (Y up). Z-up models are rotated by
   `up_axis` (default `Z`).
+- **Mouse dragging:** add a `MujocoPerturber` node; at runtime Ctrl + left drag pulls any MuJoCo body or Godot
+  rigid body toward the cursor with a damped spring (as in MuJoCo's viewer), and the wheel moves the drag plane.
+- **Debugger monitors:** Debugger → Monitors → MuJoCo shows tick, step and sync time, contacts, instances,
+  mirrors, proxies, adopted bodies, recompiles and solver iterations.
 - **Editable visuals:** in the Import dock, "Import As: MuJoCo Model as Scene" turns a model file into a scene
   (a `MujocoModel3D` root with one `MujocoAttachment3D` per body holding real `MeshInstance3D` nodes), edited like an
   inherited glTF scene.

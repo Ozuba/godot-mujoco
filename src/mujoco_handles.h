@@ -73,6 +73,7 @@ public:
 	void apply_torque(const Vector3 &p_torque);
 	TypedArray<Dictionary> get_contacts() const;
 	double get_mass() const;
+	double get_subtree_mass() const;
 	Vector3 get_inertia() const;
 	void set_contact_monitor(bool p_enabled);
 	bool get_contact_monitor() const { return contact_monitor; }

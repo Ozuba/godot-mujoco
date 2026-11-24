@@ -257,6 +257,11 @@ double MujocoBody::get_mass() const {
 	return r.m->body_mass[r.id];
 }
 
+double MujocoBody::get_subtree_mass() const {
+	RESOLVE_OR(0.0);
+	return r.m->body_subtreemass[r.id];
+}
+
 Vector3 MujocoBody::get_inertia() const {
 	RESOLVE_OR(Vector3());
 	return vec_from_mj(r.m->body_inertia + 3 * r.id);
@@ -377,6 +382,7 @@ void MujocoBody::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("apply_torque", "torque"), &MujocoBody::apply_torque);
 	ClassDB::bind_method(D_METHOD("get_contacts"), &MujocoBody::get_contacts);
 	ClassDB::bind_method(D_METHOD("get_mass"), &MujocoBody::get_mass);
+	ClassDB::bind_method(D_METHOD("get_subtree_mass"), &MujocoBody::get_subtree_mass);
 	ClassDB::bind_method(D_METHOD("get_inertia"), &MujocoBody::get_inertia);
 	ADD_PROPERTY(PropertyInfo(Variant::TRANSFORM3D, "global_transform", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_global_transform", "get_global_transform");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "linear_velocity", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_linear_velocity", "get_linear_velocity");

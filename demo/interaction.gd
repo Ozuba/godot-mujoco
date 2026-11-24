@@ -6,7 +6,7 @@
 #    through their mirrors and recovers under its PD controller.
 #  - Turnstile: a Godot AnimatableBody3D sweeps MuJoCo crates around a Godot pen.
 #  - Click to throw your own balls at anything.
-# Controls: left click throw, right drag orbit, wheel zoom, 1/2/3/0 focus, F1 debug draw, P pause.
+# Controls: left click throw, Ctrl + left drag grabs anything (MujocoPerturber node), right drag orbit, wheel zoom, 1/2/3/0 focus, F1 debug draw, P pause.
 # `-- --smoke=<out.json>` runs headless for a while and checks that everything interacted.
 # `-- --shot=<file.png>@<tick>[,...]` saves screenshots (windowed runs), `--view=<0-3>` picks the
 # camera, `--debug` starts with debug draw.
@@ -234,7 +234,7 @@ func _update_stats() -> void:
 			moved += crates.body("crate%d" % k).global_transform.origin.distance_to(crate_start[k])
 		stats["crates_moved"] = moved / 15.0
 	var s := world.get_stats()
-	hud.text = "MuJoCo + Godot interaction   [LMB throw  RMB orbit  wheel zoom  1/2/3/0 focus  F1 debug draw  P pause]\n" + \
+	hud.text = "MuJoCo + Godot interaction   [LMB throw  Ctrl+drag grab  RMB orbit  wheel zoom  1/2/3/0 focus  F1 debug draw  P pause]\n" + \
 		"tick %.0f us (MuJoCo step %.0f us)   mirrors %d   proxies %d   adopted %d   recompiles %d\n" % [
 			s.get("tick_time_usec", 0), s.get("step_time_usec", 0), s.get("mirrors", 0), s.get("proxies", 0),
 			world.get_adopted_bodies().size(), s.get("recompiles", 0)] + \
@@ -246,7 +246,7 @@ func _update_stats() -> void:
 
 func _unhandled_input(e: InputEvent) -> void:
 	if e is InputEventMouseButton:
-		if e.button_index == MOUSE_BUTTON_LEFT and e.pressed:
+		if e.button_index == MOUSE_BUTTON_LEFT and e.pressed and not e.ctrl_pressed: # Ctrl + drag: the Perturber
 			var o := cam.project_ray_origin(e.position)
 			var d := cam.project_ray_normal(e.position)
 			_spawn_ball(o + d * 0.5, d * 9.0, Color.from_hsv(randf(), 0.8, 1.0), 0.09)

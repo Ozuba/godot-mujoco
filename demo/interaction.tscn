@@ -1,9 +1,9 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://cw4wbfc642opv"]
 
-[ext_resource type="Script" path="res://interaction.gd" id="1"]
-[ext_resource type="MujocoModel" path="res://models/menagerie/franka_emika_panda/panda.mjcf" id="2_h6p6c"]
-[ext_resource type="MujocoModel" path="res://models/menagerie/unitree_go2/go2.mjcf" id="3_2rjw7"]
-[ext_resource type="MujocoModel" path="res://models/crates/crates.mjcf" id="4_2rjw7"]
+[ext_resource type="Script" uid="uid://cjvjfnadtm0c6" path="res://interaction.gd" id="1"]
+[ext_resource type="MujocoModel" uid="uid://c3xrdsb316w12" path="res://models/menagerie/franka_emika_panda/panda.mjcf" id="2_h6p6c"]
+[ext_resource type="MujocoModel" uid="uid://ucchlc7nlgag" path="res://models/menagerie/unitree_go2/go2.mjcf" id="3_2rjw7"]
+[ext_resource type="MujocoModel" uid="uid://bk5pt0jop48uq" path="res://models/crates/crates.mjcf" id="4_2rjw7"]
 
 [sub_resource type="Environment" id="env"]
 background_mode = 1
@@ -246,6 +246,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.2, 0, 0)
 [node name="Go2" type="MujocoModel3D" parent="BallRain" unique_id=201105541]
 model = ExtResource("3_2rjw7")
 keyframe = "home"
+visuals = 1
 
 [node name="TurnstilePen" type="Node3D" parent="." unique_id=956182925]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.2, 0, 0)
@@ -300,3 +301,5 @@ mesh = SubResource("BoxMesh_vnewv")
 
 [node name="Hub" type="MeshInstance3D" parent="TurnstilePen/Turnstile" unique_id=1359663683]
 mesh = SubResource("CylinderMesh_jfkl4")
+
+[node name="Perturber" type="MujocoPerturber" parent="."]

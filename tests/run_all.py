@@ -206,6 +206,9 @@ def main():
     r = run_test("decompose_import")
     add("M6 import option: decompose concave meshes", r, "U-shaped mesh in %s pieces: box rests at %.3f m inside the U (hull: on top, %.3f m)" % (
         r.get("pieces"), r.get("decomposed_box_y", 0), r.get("hull_box_y", 0)) if "pieces" in r else "")
+    r = run_test("perturb")
+    add("Mouse drag (MujocoPerturber), monitors", r, "box held at the cursor by %.2f N (weight 9.81), arm link pulled with %.0f N, Godot box lifted to %.2f m; monitors %s" % (
+        r.get("force_close_to_weight", 0), (r.get("arm_pulled") or [0, 0])[1], r.get("godot_box_lifted", 0), r.get("monitors_registered")) if "force_close_to_weight" in r else "")
     r = run_test("flex_probe")
     add("Deformables: cloth, soft body, cable, tendon", r, "cloth rests at %.3f, soft cube top %.3f, cable tip %.3f, weight %.3f m (standalone MuJoCo: 0.355, 0.151, 0.246, 0.600)" % (
         r["cloth"]["end_y"], r["soft"]["end_y"], r["cable"]["end_y"], r["tendon"]["end_y"]) if "cloth" in r and r["cloth"].get("end_y") is not None else "")

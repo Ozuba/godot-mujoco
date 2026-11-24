@@ -579,3 +579,22 @@ spatial tendon, against the same models in standalone MuJoCo 4.0.1.
   downloaded when `GODOT` isn't set; `xvfb-run` provides a display for the render check).
   `.github/workflows/ci.yml` (Ubuntu 24.04) calls it and caches the third-party and build trees. The script was run
   locally end to end; the workflow itself hasn't run, since the repository has no remote yet.
+
+### D52. Mouse dragging and debugger monitors
+- **`MujocoPerturber`** (a node; runtime only): Ctrl + left drag (modifier and button configurable) raycasts from the
+  camera; a hit on a proxy gives the link's `MujocoBody` handle, a hit on an unfrozen `RigidBody3D` grabs that. Each
+  physics tick it applies a critically damped spring force from the grabbed point to the cursor (`frequency` 2.5 Hz,
+  `damping_ratio` 1), scaled by the grabbed mass (the body's subtree for MuJoCo, like MuJoCo's viewer) and capped
+  at `max_acceleration` × mass. The target moves on a camera-facing plane; the wheel pushes the plane. A line shows the
+  pull. `grab_at` / `drag_to` / `release` and the `grabbed` / `released` signals allow other input schemes.
+  `MujocoBody.get_subtree_mass()` was added for it. Test (`tests/perturb`, real input events): a 1 kg MuJoCo box hangs
+  at the cursor with a 9.63 N pull (its weight), an arm link is pulled with 672 N against its servos, a Godot box is
+  lifted; no grab without the modifier.
+- **A godot-cpp pitfall found by the test:** a bound method returning a `RefCounted` (the body handle) as `Object *`
+  made every GDScript call release a reference it never took, and the handle was freed under the proxy that owned
+  it (crash at exit). `get_grabbed()` returns a `Variant` built from the `Ref`. No other bound method returns
+  `Object *`.
+- **Monitors:** `Performance` custom monitors under `MuJoCo/` (tick, step and sync time as TIME monitors; contacts,
+  instances, mirrors, proxies, adopted, recompiles, solver iterations), summed over worlds, registered at runtime when
+  the server connects to the scene tree and removed when the root leaves it (the server outlives `Performance` at
+  shutdown).

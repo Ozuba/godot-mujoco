@@ -7,6 +7,7 @@
 #include "mujoco_model_3d.h"
 #include "mujoco_spec.h"
 #include "mujoco_world.h"
+#include "mujoco_perturber.h"
 #include "mujoco_world_state.h"
 
 #include <gdextension_interface.h>
@@ -60,6 +61,7 @@ static void initialize_godot_mujoco(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(MujocoAttachment3D);
 		GDREGISTER_CLASS(MujocoWorld);
 		GDREGISTER_CLASS(MujocoController);
+		GDREGISTER_CLASS(MujocoPerturber);
 		GDREGISTER_CLASS(MujocoConvexDecomposition);
 		GDREGISTER_ABSTRACT_CLASS(MujocoHandle);
 		GDREGISTER_ABSTRACT_CLASS(MujocoBody);

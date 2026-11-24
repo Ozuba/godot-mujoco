@@ -398,6 +398,10 @@ class MujocoServer : public Object {
 	void _on_node_removed(Node *p_node);
 	MujocoWorldState *_world_of(Node *p_node);
 	void _on_static_shape_changed();
+	bool monitors_added = false;
+	void _add_monitors();
+	void _remove_monitors();
+	double _monitor(const String &p_key, double p_scale) const;
 
 protected:
 	static void _bind_methods() {}
