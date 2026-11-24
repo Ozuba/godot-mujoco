@@ -219,6 +219,17 @@ def main():
     add("M4 no mirror-static or mirror-mirror contacts", r, "mirror-static %s, mirror-mirror %s, mirror-MuJoCo %s; ball rests on mirror at %.3f m" % (
         r.get("mirror_static_contacts"), r.get("mirror_mirror_contacts"), r.get("mirror_mujoco_contacts"), r.get("ball_rests_on_mirror_at", 0)) if "mirrors" in r else "")
 
+    # ---- Recompile cost (SPEC §6.5, §7.3) -----------------------------------------------
+    rb = run_test("recompile_hitch")
+    rs = run_test("recompile_hitch", ["--sync=1"])
+    rb["passed"] = rb.get("passed") and rs.get("passed")
+    add("Recompile without frame hitch; pool spawns", rb, "Panda+Go2 recompile (%.0f ms on a worker): worst frame %.2f ms (steady %.2f) vs %.1f ms synchronous; 10 spawned mirrors: worst frame %.2f ms, 0 recompiles" % (
+        rb.get("compile_ms", 0), rb.get("worst_frame_during_recompile_ms", 0), rb.get("worst_steady_frame_ms", 0),
+        rs.get("worst_frame_during_recompile_ms", 0), rb.get("worst_frame_spawning_10_ms", 0)) if "compile_ms" in rb else "")
+    r = run_test("mirror_pool")
+    add("M5 mirror pool: spawn/free without recompile", r, "5 spawned mirrors from the pool, 0 recompiles; spawned door pushes box %.2f m; freed spares return; exhausted pool recompiles once" % (
+        r.get("spawned_door_pushes", 0)) if "spawned_door_pushes" in r else "")
+
     out = os.path.join(work, "editor.json")
     code, log = godot(["--headless", "-e", "--path", PROJECT, "--audio-driver", "Dummy", "--", "--editor-test=" + out], timeout=120)
     r = result_line(log) or {"passed": False, "error": "no result (exit %d)" % code}

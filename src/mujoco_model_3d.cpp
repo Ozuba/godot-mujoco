@@ -117,7 +117,12 @@ InstanceBinding *MujocoModel3D::get_binding() {
 	if (!world_state) {
 		return nullptr;
 	}
-	world_state->ensure_compiled();
+	// A compiled instance uses the current model, even while changes compile in the background
+	// (SPEC §6.5). A new instance needs its elements now: compile synchronously.
+	if (InstanceBinding *b = world_state->binding_for(this)) {
+		return b;
+	}
+	world_state->ensure_compiled(true);
 	return world_state->binding_for(this);
 }
 
@@ -538,6 +543,7 @@ void MujocoModel3D::_unregister_attachment(MujocoAttachment3D *p_attachment) {
 
 void MujocoModel3D::_clear_visuals() {
 	visual_items.clear();
+	visuals_ref = nullptr;
 	if (visual_root) {
 		remove_child(visual_root);
 		visual_root->queue_free();
@@ -591,6 +597,7 @@ void MujocoModel3D::_build_visuals(const InstanceBinding &b) {
 		VisualItem it;
 		it.node = mi;
 		it.geom = g;
+		it.ref_geom = (int)rg;
 		it.local = extra;
 		visual_items.push_back(it);
 	}
@@ -625,6 +632,7 @@ void MujocoModel3D::_build_visuals(const InstanceBinding &b) {
 		VisualItem it;
 		it.node = n3;
 		it.body = b.body[rb];
+		it.ref_body = rb;
 		it.local = local;
 		visual_items.push_back(it);
 	}
@@ -638,7 +646,21 @@ void MujocoModel3D::_mj_compiled(const InstanceBinding *b) {
 		}
 		return;
 	}
-	_build_visuals(*b);
+	if (visual_root && visuals_ref == b->ref && visuals_built_mode == visuals && visuals_built_groups == visual_groups) {
+		// Same reference model: the visuals are the same; only the world ids changed.
+		for (VisualItem &it : visual_items) {
+			if (it.ref_geom >= 0) {
+				it.geom = b->geom[it.ref_geom];
+			} else if (it.ref_body >= 0) {
+				it.body = b->body[it.ref_body];
+			}
+		}
+	} else {
+		_build_visuals(*b);
+		visuals_ref = b->ref;
+		visuals_built_mode = visuals;
+		visuals_built_groups = visual_groups;
+	}
 	for (MujocoAttachment3D *a : attachments) {
 		a->_mj_compiled(b);
 	}

@@ -93,6 +93,8 @@ SETTER(share_layers, int64_t, share_layers, true)
 SETTER(share_radius, double, share_radius, true)
 SETTER(proxies, bool, proxies, true)
 SETTER(mirror_layers, int64_t, mirror_layers, true)
+SETTER(mirror_pool, const Dictionary &, mirror_pool, true)
+SETTER(background_recompile, bool, background_recompile, false)
 
 Array MujocoWorld::get_contact_pairs() const {
 	MujocoWorldState *s = _state();
@@ -187,6 +189,8 @@ void MujocoWorld::_bind_methods() {
 	BIND_PROP(share_radius, FLOAT, PROPERTY_HINT_RANGE, "0,1000,0.01,or_greater,suffix:m")
 	BIND_PROP(proxies, BOOL, PROPERTY_HINT_NONE, "")
 	BIND_PROP(mirror_layers, INT, PROPERTY_HINT_LAYERS_3D_PHYSICS, "")
+	BIND_PROP(mirror_pool, DICTIONARY, PROPERTY_HINT_NONE, "")
+	BIND_PROP(background_recompile, BOOL, PROPERTY_HINT_NONE, "")
 	ClassDB::bind_method(D_METHOD("get_contact_pairs"), &MujocoWorld::get_contact_pairs);
 	ClassDB::bind_method(D_METHOD("set_options_source", "path"), &MujocoWorld::set_options_source);
 	ClassDB::bind_method(D_METHOD("get_options_source"), &MujocoWorld::get_options_source);

@@ -163,7 +163,7 @@ static int joint_dofs(const mjModel *m, int j) {
 }
 
 // Bounding sphere and box of a primitive geom after a size change.
-static void update_geom_bounds(mjModel *m, int g) {
+void update_geom_bounds(mjModel *m, int g) {
 	const mjtNum *s = m->geom_size + 3 * g;
 	mjtNum *aabb = m->geom_aabb + 6 * g;
 	mjtNum r = m->geom_rbound[g];
@@ -201,6 +201,56 @@ static void update_geom_bounds(mjModel *m, int g) {
 	m->geom_rbound[g] = r;
 }
 
+void refresh_body_collision(mjModel *m, int body) {
+	if (body < 0 || body >= m->nbody) {
+		return;
+	}
+	int contype = 0, conaffinity = 0;
+	mjtNum margin = 0;
+	int g0 = m->body_geomadr[body], gn = m->body_geomnum[body];
+	// Each geom's bounding box in the body frame.
+	std::vector<mjtNum> boxes(6 * MAX(gn, 1), 0);
+	mjtNum lo[3] = { mjMAXVAL, mjMAXVAL, mjMAXVAL }, hi[3] = { -mjMAXVAL, -mjMAXVAL, -mjMAXVAL };
+	for (int k = 0; k < gn; k++) {
+		int g = g0 + k;
+		contype |= m->geom_contype[g];
+		conaffinity |= m->geom_conaffinity[g];
+		margin = mju_max(margin, m->geom_margin[g] + m->geom_gap[g]);
+		mjtNum R[9], c[3];
+		mju_quat2Mat(R, m->geom_quat + 4 * g);
+		mju_mulMatVec3(c, R, m->geom_aabb + 6 * g);
+		for (int i = 0; i < 3; i++) {
+			mjtNum h = 0;
+			for (int j = 0; j < 3; j++) {
+				h += mju_abs(R[3 * i + j]) * m->geom_aabb[6 * g + 3 + j];
+			}
+			boxes[6 * k + i] = m->geom_pos[3 * g + i] + c[i];
+			boxes[6 * k + 3 + i] = h;
+			lo[i] = mju_min(lo[i], boxes[6 * k + i] - h);
+			hi[i] = mju_max(hi[i], boxes[6 * k + i] + h);
+		}
+	}
+	m->body_contype[body] = contype;
+	m->body_conaffinity[body] = conaffinity;
+	m->body_margin[body] = margin;
+	if (gn == 0) {
+		return;
+	}
+	// Leaves get their geom's box; inner nodes the union of the body's geoms (conservative).
+	for (int n = m->body_bvhadr[body]; n >= 0 && n < m->body_bvhadr[body] + m->body_bvhnum[body]; n++) {
+		int g = m->bvh_nodeid[n];
+		mjtNum *box = m->bvh_aabb + 6 * n;
+		if (g >= g0 && g < g0 + gn) {
+			mju_copy(box, boxes.data() + 6 * (g - g0), 6);
+		} else {
+			for (int i = 0; i < 3; i++) {
+				box[i] = 0.5 * (lo[i] + hi[i]);
+				box[3 + i] = 0.5 * (hi[i] - lo[i]);
+			}
+		}
+	}
+}
+
 #define GET(body) [](const mjModel *m, int id) -> Variant { return body; }
 #define SET(body) [](mjModel *m, int id, const Variant &v) -> String { body }
 
@@ -226,16 +276,16 @@ static std::vector<RuntimeAttr> make_table() {
 		{ mjOBJ_GEOM, "geom", "solref", Variant::VECTOR2, GET(vec(m->geom_solref + mjNREF * id, mjNREF)), SET(return put(m->geom_solref + mjNREF * id, mjNREF, v);), false },
 		{ mjOBJ_GEOM, "geom", "solimp", Variant::PACKED_FLOAT64_ARRAY, GET(vec(m->geom_solimp + mjNIMP * id, mjNIMP)), SET(return put(m->geom_solimp + mjNIMP * id, mjNIMP, v);), false },
 		{ mjOBJ_GEOM, "geom", "solmix", Variant::FLOAT, GET(m->geom_solmix[id]), SET(return put(m->geom_solmix + id, 1, v);), false },
-		{ mjOBJ_GEOM, "geom", "margin", Variant::FLOAT, GET(m->geom_margin[id]), SET(return put(m->geom_margin + id, 1, v);), false },
-		{ mjOBJ_GEOM, "geom", "gap", Variant::FLOAT, GET(m->geom_gap[id]), SET(return put(m->geom_gap + id, 1, v);), false },
+		{ mjOBJ_GEOM, "geom", "margin", Variant::FLOAT, GET(m->geom_margin[id]), SET(String e = put(m->geom_margin + id, 1, v); refresh_body_collision(m, m->geom_bodyid[id]); return e;), false },
+		{ mjOBJ_GEOM, "geom", "gap", Variant::FLOAT, GET(m->geom_gap[id]), SET(String e = put(m->geom_gap + id, 1, v); refresh_body_collision(m, m->geom_bodyid[id]); return e;), false },
 		{ mjOBJ_GEOM, "geom", "condim", Variant::INT, GET(m->geom_condim[id]),
 				SET(int c = v; if (c != 1 && c != 3 && c != 4 && c != 6) { return String("condim must be 1, 3, 4 or 6"); } m->geom_condim[id] = c; return String();), false },
-		{ mjOBJ_GEOM, "geom", "contype", Variant::INT, GET(m->geom_contype[id]), SET(m->geom_contype[id] = (int)v; return String();), false },
-		{ mjOBJ_GEOM, "geom", "conaffinity", Variant::INT, GET(m->geom_conaffinity[id]), SET(m->geom_conaffinity[id] = (int)v; return String();), false },
+		{ mjOBJ_GEOM, "geom", "contype", Variant::INT, GET(m->geom_contype[id]), SET(m->geom_contype[id] = (int)v; refresh_body_collision(m, m->geom_bodyid[id]); return String();), false },
+		{ mjOBJ_GEOM, "geom", "conaffinity", Variant::INT, GET(m->geom_conaffinity[id]), SET(m->geom_conaffinity[id] = (int)v; refresh_body_collision(m, m->geom_bodyid[id]); return String();), false },
 		{ mjOBJ_GEOM, "geom", "priority", Variant::INT, GET(m->geom_priority[id]), SET(m->geom_priority[id] = (int)v; return String();), false },
 		{ mjOBJ_GEOM, "geom", "size", Variant::VECTOR3, GET(vec(m->geom_size + 3 * id, 3)),
 				SET(int ty = m->geom_type[id]; if (ty == mjGEOM_MESH || ty == mjGEOM_HFIELD || ty == mjGEOM_SDF) { return String("only for primitive geoms"); }
-						String e = put(m->geom_size + 3 * id, 3, v); if (e.is_empty()) { update_geom_bounds(m, id); } return e;),
+						String e = put(m->geom_size + 3 * id, 3, v); if (e.is_empty()) { update_geom_bounds(m, id); refresh_body_collision(m, m->geom_bodyid[id]); } return e;),
 				false },
 		// bodies
 		{ mjOBJ_BODY, "body", "mass", Variant::FLOAT, GET(m->body_mass[id]), SET(return put(m->body_mass + id, 1, v);), true },

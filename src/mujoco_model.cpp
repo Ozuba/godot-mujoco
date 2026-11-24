@@ -19,6 +19,11 @@ MujocoModel::~MujocoModel() {
 }
 
 void MujocoModel::_free_runtime() {
+	std::lock_guard<std::mutex> lock(spec_mutex);
+	if (attach_spec) {
+		mj_deleteSpec(attach_spec);
+		attach_spec = nullptr;
+	}
 	if (ref_model) {
 		mj_deleteModel(ref_model);
 		ref_model = nullptr;
@@ -87,7 +92,12 @@ void MujocoModel::set_files(const Dictionary &p_files) {
 }
 
 void MujocoModel::_spec_edited() {
+	std::lock_guard<std::mutex> lock(spec_mutex);
 	spec_modified = true;
+	if (attach_spec) {
+		mj_deleteSpec(attach_spec);
+		attach_spec = nullptr;
+	}
 	if (ref_model) {
 		mj_deleteModel(ref_model);
 		ref_model = nullptr;
@@ -215,6 +225,38 @@ const mjModel *MujocoModel::get_reference_model() {
 		ref_error = String::utf8(mjs_getError(s));
 	}
 	return ref_model;
+}
+
+mjSpec *MujocoModel::get_attach_spec() {
+	if (attach_spec) {
+		return attach_spec;
+	}
+	if (!get_reference_model()) { // compiles the named spec (with keyframes) first
+		return nullptr;
+	}
+	std::lock_guard<std::mutex> lock(spec_mutex);
+	attach_spec = mj_copySpec(named_spec);
+	if (attach_spec) {
+		// Keyframes belong to instances and are applied after compiling (SPEC §6.2).
+		std::vector<mjsElement *> keys;
+		for (mjsElement *e = mjs_firstElement(attach_spec, mjOBJ_KEY); e; e = mjs_nextElement(attach_spec, e)) {
+			keys.push_back(e);
+		}
+		for (mjsElement *e : keys) {
+			mjs_delete(attach_spec, e);
+		}
+	}
+	return attach_spec;
+}
+
+mjSpec *MujocoModel::copy_attach_spec() {
+	std::lock_guard<std::mutex> lock(spec_mutex);
+	return attach_spec ? mj_copySpec(attach_spec) : nullptr;
+}
+
+mjSpec *MujocoModel::copy_named_spec() {
+	std::lock_guard<std::mutex> lock(spec_mutex);
+	return named_spec ? mj_copySpec(named_spec) : nullptr;
 }
 
 String MujocoModel::to_mjcf() {

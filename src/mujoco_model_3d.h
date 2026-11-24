@@ -55,6 +55,8 @@ private:
 	struct VisualItem {
 		Node3D *node = nullptr;
 		int geom = -1; // world geom id, or -1 for a body-attached Godot visual
+		int ref_geom = -1; // geom index in the instance's reference model
+		int ref_body = -1; // body index in the reference model (Godot visuals)
 		int body = -1; // world body id (Godot visuals)
 		Transform3D local; // extra transform after the geom or body pose
 	};
@@ -62,6 +64,10 @@ private:
 	Vector<VisualItem> visual_items;
 	bool warned_server_visuals = false;
 	VisualMeshCache visual_cache;
+	// What the visuals were built from: reused across recompiles when unchanged (SPEC §6.5).
+	const void *visuals_ref = nullptr;
+	int visuals_built_mode = -1;
+	int visuals_built_groups = -1;
 
 	void _on_model_changed();
 	void _clear_visuals();

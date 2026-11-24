@@ -43,5 +43,11 @@ const std::vector<RuntimeAttr> &runtime_attrs();
 const RuntimeAttr *find_runtime_attr(mjtObj p_type, const String &p_attr);
 // Recomputes constants after mass or inertia changes, without touching the simulation state.
 void refresh_model_constants(mjModel *m, mjData *d);
+// Bounding sphere and box of a primitive geom after a size change.
+void update_geom_bounds(mjModel *m, int g);
+// After changing a geom's collision bits, size, margin or gap at runtime: MuJoCo's per-body
+// broadphase data (OR'd contype/conaffinity, margin, bounding-volume hierarchy) is computed at
+// compile time and must follow, or the change is ignored by collision detection.
+void refresh_body_collision(mjModel *m, int body);
 
 } // namespace godot_mujoco

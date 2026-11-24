@@ -83,6 +83,10 @@ public:
 	int64_t get_share_layers() const { return values.share_layers; }
 	void set_share_radius(double p_v);
 	double get_share_radius() const { return values.share_radius; }
+	void set_mirror_pool(const Dictionary &p_v);
+	Dictionary get_mirror_pool() const { return values.mirror_pool; }
+	void set_background_recompile(bool p_v);
+	bool get_background_recompile() const { return values.background_recompile; }
 	void set_mirror_layers(int64_t p_v);
 	int64_t get_mirror_layers() const { return values.mirror_layers; }
 	Array get_contact_pairs() const;

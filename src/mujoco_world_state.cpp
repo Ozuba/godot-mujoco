@@ -46,6 +46,17 @@ static const char *S_SHARE_LAYERS = "physics/mujoco/share_layers";
 static const char *S_SHARE_RADIUS = "physics/mujoco/share_radius";
 static const char *S_PROXIES = "physics/mujoco/proxies";
 static const char *S_MIRROR_LAYERS = "physics/mujoco/mirror_layers";
+static const char *S_MIRROR_POOL = "physics/mujoco/mirror_pool";
+static const char *S_BACKGROUND = "physics/mujoco/background_recompile";
+
+static Dictionary default_mirror_pool() {
+	Dictionary d;
+	d["box"] = 16;
+	d["sphere"] = 16;
+	d["capsule"] = 8;
+	d["cylinder"] = 8;
+	return d;
+}
 
 static void add_setting(const String &p_name, const Variant &p_default, Variant::Type p_type,
 		PropertyHint p_hint = PROPERTY_HINT_NONE, const String &p_hint_string = "") {
@@ -79,6 +90,8 @@ void WorldSettings::register_project_settings() {
 	add_setting(S_SHARE_RADIUS, 0.0, Variant::FLOAT, PROPERTY_HINT_RANGE, "0,1000,0.01,or_greater,suffix:m");
 	add_setting(S_PROXIES, true, Variant::BOOL);
 	add_setting(S_MIRROR_LAYERS, 1, Variant::INT, PROPERTY_HINT_LAYERS_3D_PHYSICS);
+	add_setting(S_MIRROR_POOL, default_mirror_pool(), Variant::DICTIONARY);
+	add_setting(S_BACKGROUND, true, Variant::BOOL);
 }
 
 WorldSettings WorldSettings::from_project_settings() {
@@ -98,6 +111,8 @@ WorldSettings WorldSettings::from_project_settings() {
 	s.share_radius = ps->get_setting(S_SHARE_RADIUS, 0.0);
 	s.proxies = ps->get_setting(S_PROXIES, true);
 	s.mirror_layers = ps->get_setting(S_MIRROR_LAYERS, 1);
+	s.mirror_pool = ps->get_setting(S_MIRROR_POOL, default_mirror_pool());
+	s.background_recompile = ps->get_setting(S_BACKGROUND, true);
 	double g = ps->get_setting("physics/3d/default_gravity", 9.8);
 	Vector3 gv = ps->get_setting("physics/3d/default_gravity_vector", Vector3(0, -1, 0));
 	s.gravity = gv * g;
@@ -156,36 +171,72 @@ MujocoWorldState::MujocoWorldState() {
 }
 
 MujocoWorldState::~MujocoWorldState() {
+	_wait_compile();
+	_free_garbage();
+	if (job.m) {
+		mj_deleteModel(job.m);
+	}
+	if (job.root) {
+		mj_deleteSpec(job.root);
+	}
+	for (mjSpec *c : job.child_copies) {
+		mj_deleteSpec(c);
+	}
+	for (InstanceBinding &b : job.bindings) {
+		if (b.own_ref) {
+			mj_deleteModel(b.own_ref);
+		}
+	}
 	_free_compiled();
+	if (PhysicsServer3D *ps = PhysicsServer3D::get_singleton()) {
+		for (KeyValue<String, RID> &kv : proxy_shape_cache) {
+			ps->free_rid(kv.value);
+		}
+	}
 	if (vfs_ready) {
 		mj_deleteVFS(&vfs);
 	}
 }
 
-void MujocoWorldState::_free_compiled() {
+void MujocoWorldState::_free_compiled(bool p_defer) {
 	_free_proxies();
 	if (d) {
-		mj_deleteData(d);
+		p_defer ? garbage_data.push_back(d) : mj_deleteData(d);
 		d = nullptr;
 	}
 	if (m) {
-		mj_deleteModel(m);
+		p_defer ? garbage_models.push_back(m) : mj_deleteModel(m);
 		m = nullptr;
 	}
 	if (root) {
-		mj_deleteSpec(root);
+		p_defer ? garbage_specs.push_back(root) : mj_deleteSpec(root);
 		root = nullptr;
 	}
 	for (mjSpec *c : child_copies) {
-		mj_deleteSpec(c);
+		p_defer ? garbage_specs.push_back(c) : mj_deleteSpec(c);
 	}
 	child_copies.clear();
 	for (InstanceBinding &b : bindings) {
 		if (b.own_ref) {
-			mj_deleteModel(b.own_ref);
+			p_defer ? garbage_models.push_back(b.own_ref) : mj_deleteModel(b.own_ref);
 			b.own_ref = nullptr;
 		}
 	}
+}
+
+void MujocoWorldState::_free_garbage() {
+	for (mjData *x : garbage_data) {
+		mj_deleteData(x);
+	}
+	for (mjModel *x : garbage_models) {
+		mj_deleteModel(x);
+	}
+	for (mjSpec *x : garbage_specs) {
+		mj_deleteSpec(x);
+	}
+	garbage_data.clear();
+	garbage_models.clear();
+	garbage_specs.clear();
 }
 
 void MujocoWorldState::add_instance(MujocoModel3D *p_node) {
@@ -202,6 +253,14 @@ void MujocoWorldState::remove_instance(MujocoModel3D *p_node) {
 			b.node = nullptr;
 		}
 	}
+	// A background compile in flight mustn't call back into a freed node.
+	for (InstanceBinding &b : job.bindings) {
+		if (b.node == p_node) {
+			b.node = nullptr;
+		}
+	}
+	std::replace(job.order.begin(), job.order.end(), p_node, (MujocoModel3D *)nullptr);
+	std::replace(job.failed.begin(), job.failed.end(), p_node, (MujocoModel3D *)nullptr);
 	for (int i = monitored.size() - 1; i >= 0; i--) {
 		if (monitored[i]->get_instance() == p_node || monitored[i]->get_instance() == nullptr) {
 			monitored.remove_at(i);
@@ -382,9 +441,19 @@ InstanceBinding *MujocoWorldState::binding_for(const MujocoModel3D *p_node) {
 	return i >= 0 ? &bindings[i] : nullptr;
 }
 
-bool MujocoWorldState::ensure_compiled() {
-	if (dirty && !in_step) {
-		_compile();
+bool MujocoWorldState::ensure_compiled(bool p_force_sync) {
+	if (in_step) {
+		return m != nullptr;
+	}
+	if (job.active && (job.done.load() || p_force_sync)) {
+		_finish_compile();
+	}
+	if (dirty && !job.active) {
+		if (_use_background() && !p_force_sync) {
+			_start_background_compile();
+		} else {
+			_compile();
+		}
 	}
 	return m != nullptr;
 }
@@ -515,45 +584,81 @@ bool MujocoWorldState::_nested_frame(const InstanceBinding &b, Frame &r_frame) c
 	return true;
 }
 
-void MujocoWorldState::_compile() {
-	uint64_t t0 = Time::get_singleton()->get_ticks_usec();
-	bool editor = Engine::get_singleton()->is_editor_hint();
-	String reason = dirty_reason;
-	dirty = false;
-	dirty_reason = String();
+bool MujocoWorldState::_use_background() const {
+	return settings.background_recompile && m != nullptr && settings.step_mode == 0 && !Engine::get_singleton()->is_editor_hint();
+}
 
-	// Keep the state of instances that survive the recompile (SPEC §6.5).
-	struct Saved {
-		MujocoModel3D *node;
-		uint64_t revision;
-		int64_t nq, nv;
-		std::vector<mjtNum> qpos, qvel, ctrl;
-	};
-	std::vector<Saved> saved;
-	double old_time = d ? d->time : 0.0;
-	if (m && d && !editor) {
-		for (InstanceBinding &b : bindings) {
-			if (!b.node || !b.model.is_valid()) {
-				continue;
-			}
-			Saved s{ b.node, b.model->get_revision(), b.ref->nq, b.ref->nv, {}, {}, {} };
-			for (int w : b.qpos) {
-				s.qpos.push_back(d->qpos[w]);
-			}
-			for (int w : b.dof) {
-				s.qvel.push_back(d->qvel[w]);
-			}
-			for (int w : b.actuator) {
-				s.ctrl.push_back(d->ctrl[w]);
-			}
-			saved.push_back(std::move(s));
+void MujocoWorldState::_compile() {
+	if (job.active) {
+		_wait_compile();
+		_finish_compile();
+		if (!dirty) {
+			return;
 		}
 	}
+	_prepare_compile();
+	_free_garbage();
+	_build_instances(job);
+	job.m = job.bindings.empty() ? nullptr : mj_compile(job.root, &vfs);
+	job.done = true;
+	_finish_compile();
+}
 
-	_free_compiled();
+void MujocoWorldState::_start_background_compile() {
+	_prepare_compile();
+	background_compiles++;
+	if (job.bindings.empty()) {
+		job.done = true;
+		return;
+	}
+	// Only the spec and the world's file set are touched on the worker; nothing of Godot.
+	job.thread = std::thread([this]() {
+		_free_garbage(); // the previous swap's model, off the main thread
+		_build_instances(job);
+		job.m = mj_compile(job.root, &vfs);
+		job.done = true;
+	});
+}
+
+void MujocoWorldState::_wait_compile() {
+	if (job.thread.joinable()) {
+		job.thread.join();
+	}
+}
+
+// Builds the new world spec (main thread: it reads the scene). The new build's containers are
+// swapped into the members for the duration, so the compile code below works on them, then
+// swapped back: the current model, bindings and settings stay intact and keep simulating.
+void MujocoWorldState::_prepare_compile() {
+	job.active = true;
+	job.done = false;
+	job.m = nullptr;
+	job.root = nullptr;
+	job.child_copies.clear();
+	job.bindings.clear();
+	job.static_watched.clear();
+	job.slots.clear();
+	job.static_geoms.clear();
+	job.mirror_records.clear();
+	job.order.clear();
+	job.failed.clear();
+	job.errors = String();
+	job.t0 = Time::get_singleton()->get_ticks_usec();
+	job.editor = Engine::get_singleton()->is_editor_hint();
+	job.reason = dirty_reason;
+	job.settings = settings;
+	dirty = false;
+	dirty_reason = String();
+	bool editor = job.editor;
+
+	std::swap(bindings, job.bindings);
+	std::swap(child_copies, job.child_copies);
+	std::swap(root, job.root);
+	std::swap(settings, job.settings);
+	std::swap(static_watched, job.static_watched);
+	std::swap(mirror_slots, job.slots);
+
 	bindings.clear();
-	body_owner.clear();
-	geom_owner.clear();
 	_resolve_settings();
 
 	std::vector<MujocoModel3D *> order(instances.ptr(), instances.ptr() + instances.size());
@@ -568,8 +673,6 @@ void MujocoWorldState::_compile() {
 
 	String errors;
 	HashMap<String, bool> used_prefixes;
-	mjtSize memory = 0;
-	bool memory_set = false;
 	std::vector<MujocoModel3D *> failed;
 	auto fail = [&](MujocoModel3D *node, const String &msg) {
 		errors += vformat("Instance '%s': %s\n", node->get_name(), msg);
@@ -602,71 +705,12 @@ void MujocoWorldState::_compile() {
 			fail(node, model->get_reference_error());
 			continue;
 		}
-		mjSpec *copy = mj_copySpec(model->get_named_spec());
-		if (!copy) {
-			fail(node, "could not copy the model spec.");
-			continue;
-		}
-		child_copies.push_back(copy);
-		if (copy->memory > 0) {
-			memory += copy->memory;
-			memory_set = true;
-		}
-
-		// Overrides are applied to the instance's copy (SPEC §5.2). Structural ones change the
-		// element layout, so the instance gets its own reference model.
-		PackedStringArray warnings;
-		bool structural = apply_overrides_to_spec(copy, node->get_overrides(), warnings);
-		for (const String &w : warnings) {
-			UtilityFunctions::push_warning(vformat("MuJoCo: instance '%s': %s", node->get_name(), w));
-		}
-		mjModel *own_ref = nullptr;
-		if (structural) {
-			mjSpec *tmp = mj_copySpec(copy);
-			own_ref = mj_compile(tmp, model->get_vfs());
-			String err = own_ref ? String() : String::utf8(mjs_getError(tmp));
-			mj_deleteSpec(tmp);
-			if (!own_ref) {
-				fail(node, "with its overrides: " + err);
-				continue;
-			}
-		}
-
-		// Keyframes belong to instances and are applied after compiling (SPEC §6.2).
-		std::vector<mjsElement *> keys;
-		for (mjsElement *e = mjs_firstElement(copy, mjOBJ_KEY); e; e = mjs_nextElement(copy, e)) {
-			keys.push_back(e);
-		}
-		for (mjsElement *e : keys) {
-			mjs_delete(copy, e);
-		}
-
-		String vfs_prefix = model->get_vfs_prefix();
-		prefix_asset_files(copy, std::string(vfs_prefix.utf8().get_data()));
-		mjs_setString(copy->compiler.meshdir, "");
-		mjs_setString(copy->compiler.texturedir, "");
-		copy->strippath = 0;
+		// The spec work (copy, overrides, attach) runs with the compile, off the main thread
+		// (SPEC §6.5); here the scene is read and the plan recorded in the binding.
+		model->get_attach_spec(); // build the model's cached specs on the main thread
 		if (!_add_model_files(model)) {
-			if (own_ref) {
-				mj_deleteModel(own_ref);
-			}
 			fail(node, "could not load the model's files.");
 			continue;
-		}
-
-		// The world body's contents go into one frame, which is attached (SPEC §6.1).
-		mjsBody *cwb = mjs_findBody(copy, "world");
-		std::vector<mjsElement *> top;
-		for (mjtObj type : { mjOBJ_BODY, mjOBJ_GEOM, mjOBJ_SITE, mjOBJ_CAMERA, mjOBJ_LIGHT, mjOBJ_FRAME }) {
-			for (mjsElement *e = mjs_firstChild(cwb, type, 0); e; e = mjs_nextChild(cwb, e, 0)) {
-				if (!mjs_getFrame(e)) {
-					top.push_back(e);
-				}
-			}
-		}
-		mjsFrame *wrap = mjs_addFrame(cwb, nullptr);
-		for (mjsElement *e : top) {
-			mjs_setFrame(e, wrap);
 		}
 
 		String prefix = instance_path(node) + "/";
@@ -682,13 +726,14 @@ void MujocoWorldState::_compile() {
 		InstanceBinding b;
 		b.node = node;
 		b.model = model;
-		b.own_ref = own_ref;
-		b.ref = own_ref ? own_ref : ref;
+		b.ref = ref;
 		b.prefix = prefix;
 		b.parent = parent_index;
 		b.attachment = attachment;
+		b.plan_overrides = node->get_overrides().duplicate(true);
+		b.plan_vfs_prefix = std::string(model->get_vfs_prefix().utf8().get_data());
+		b.plan_name = String(node->get_name());
 
-		mjsElement *target = root_world->element;
 		if (parent_index < 0) {
 			b.frame = Frame::from_transform(node->get_global_transform()).mul(up_axis_frame(node->get_up_axis()));
 		} else {
@@ -711,49 +756,22 @@ void MujocoWorldState::_compile() {
 				fail(node, vformat("attachment '%s' names no body or site.", attachment->get_name()));
 			}
 			if (rb < 0) {
-				if (own_ref) {
-					mj_deleteModel(own_ref);
-				}
 				continue;
 			}
 			Frame local;
 			_nested_frame(b, local);
 			if (rb == 0) {
 				if (p.parent >= 0) {
-					if (own_ref) {
-						mj_deleteModel(own_ref);
-					}
 					fail(node, "attaching to the world body of a nested instance isn't supported.");
 					continue;
 				}
 				b.attached_to_world_body = true;
 				b.frame = p.frame.mul(local);
 			} else {
-				std::string full = std::string(p.prefix.utf8().get_data()) + mj_id2name(p.ref, mjOBJ_BODY, rb);
-				mjsBody *pb = mjs_findBody(root, full.c_str());
-				if (!pb) {
-					if (own_ref) {
-						mj_deleteModel(own_ref);
-					}
-					fail(node, "the parent body isn't in the world: " + String::utf8(full.c_str()));
-					continue;
-				}
-				target = pb->element;
+				b.plan_target = std::string(p.prefix.utf8().get_data()) + mj_id2name(p.ref, mjOBJ_BODY, rb);
 				b.frame = local;
 			}
 		}
-
-		mjsElement *att = mjs_attach(target, wrap->element, prefix.utf8().get_data(), "");
-		if (!att) {
-			if (own_ref) {
-				mj_deleteModel(own_ref);
-			}
-			fail(node, "attach failed: " + String::utf8(mjs_getError(root)));
-			continue;
-		}
-		mjsFrame *af = mjs_asFrame(att);
-		mju_copy3(af->pos, b.frame.pos);
-		mju_copy4(af->quat, b.frame.quat);
 		bindings.push_back(b);
 
 		// A model <option> that differs from the world settings is ignored (SPEC §5.5).
@@ -815,7 +833,11 @@ void MujocoWorldState::_compile() {
 		}
 		GodotShareResult res;
 		share_godot_bodies(root, scan, world_id, ss, res);
-		static_watched = res.watched;
+		for (const StaticWatch &sw : res.watched) {
+			if (sw.check_transform) {
+				static_watched.push_back(sw); // mirrors are tracked by the mirror code
+			}
+		}
 		static_geoms = res.geoms;
 		mirror_records = res.mirrors;
 		for (const String &w : res.warnings) {
@@ -829,17 +851,197 @@ void MujocoWorldState::_compile() {
 		}
 	}
 
-	if (settings.arena_size > 0) {
-		root->memory = settings.arena_size;
-	} else if (memory_set) {
-		root->memory = memory;
+	// Spare mocap bodies for mirrors that appear after compiling (SPEC §7.3).
+	mirror_slots.clear();
+	if (!editor && settings.mirror_layers != 0 && !bindings.empty()) {
+		_add_pool_spares(root);
 	}
 
-	if (!bindings.empty()) {
-		m = mj_compile(root, &vfs);
-		if (!m) {
-			errors += String("MuJoCo compile error: ") + String::utf8(mjs_getError(root)) + "\n";
+
+	job.static_geoms = static_geoms;
+	job.mirror_records = mirror_records;
+	job.order = order;
+	job.failed = failed;
+	job.errors = errors;
+	std::swap(bindings, job.bindings);
+	std::swap(child_copies, job.child_copies);
+	std::swap(root, job.root);
+	std::swap(settings, job.settings);
+	std::swap(static_watched, job.static_watched);
+	std::swap(mirror_slots, job.slots);
+}
+
+// Copies each instance's model spec, applies its overrides and attaches it to the new root spec.
+// Runs on the compile worker: it touches only MuJoCo specs and the plan recorded on the main
+// thread (model specs are read under the model's lock, in case a model is edited meanwhile).
+void MujocoWorldState::_build_instances(CompileJob &p_job) {
+	mjsBody *root_world = mjs_findBody(p_job.root, "world");
+	mjtSize memory = 0;
+	bool memory_set = false;
+	for (InstanceBinding &b : p_job.bindings) {
+		if (b.parent >= 0 && p_job.bindings[b.parent].plan_failed) {
+			b.plan_failed = true;
+			p_job.errors += vformat("Instance '%s': its parent instance failed.\n", b.plan_name);
+			continue;
 		}
+		mjSpec *copy = b.model->copy_attach_spec();
+		if (!copy) {
+			b.plan_failed = true;
+			p_job.errors += vformat("Instance '%s': could not copy the model spec.\n", b.plan_name);
+			continue;
+		}
+		p_job.child_copies.push_back(copy);
+		if (copy->memory > 0) {
+			memory += copy->memory;
+			memory_set = true;
+		}
+		// Overrides (SPEC §5.2). Structural ones change the element layout, so the instance gets
+		// its own reference model, compiled from the model's keyed spec with the same overrides.
+		PackedStringArray warnings;
+		bool structural = apply_overrides_to_spec(copy, b.plan_overrides, warnings);
+		for (const String &w : warnings) {
+			UtilityFunctions::push_warning(vformat("MuJoCo: instance '%s': %s", b.plan_name, w));
+		}
+		if (structural) {
+			mjSpec *tmp = b.model->copy_named_spec();
+			PackedStringArray ignored;
+			apply_overrides_to_spec(tmp, b.plan_overrides, ignored);
+			b.own_ref = mj_compile(tmp, b.model->get_vfs());
+			String err = b.own_ref ? String() : String::utf8(mjs_getError(tmp));
+			mj_deleteSpec(tmp);
+			if (!b.own_ref) {
+				b.plan_failed = true;
+				p_job.errors += vformat("Instance '%s': with its overrides: %s\n", b.plan_name, err);
+				continue;
+			}
+			b.ref = b.own_ref;
+		}
+		prefix_asset_files(copy, b.plan_vfs_prefix);
+		mjs_setString(copy->compiler.meshdir, "");
+		mjs_setString(copy->compiler.texturedir, "");
+		copy->strippath = 0;
+
+		// The world body's contents go into one frame, which is attached (SPEC §6.1).
+		mjsBody *cwb = mjs_findBody(copy, "world");
+		std::vector<mjsElement *> top;
+		for (mjtObj type : { mjOBJ_BODY, mjOBJ_GEOM, mjOBJ_SITE, mjOBJ_CAMERA, mjOBJ_LIGHT, mjOBJ_FRAME }) {
+			for (mjsElement *e = mjs_firstChild(cwb, type, 0); e; e = mjs_nextChild(cwb, e, 0)) {
+				if (!mjs_getFrame(e)) {
+					top.push_back(e);
+				}
+			}
+		}
+		mjsFrame *wrap = mjs_addFrame(cwb, nullptr);
+		for (mjsElement *e : top) {
+			mjs_setFrame(e, wrap);
+		}
+		mjsElement *target = root_world->element;
+		if (!b.plan_target.empty()) {
+			mjsBody *pb = mjs_findBody(p_job.root, b.plan_target.c_str());
+			if (!pb) {
+				b.plan_failed = true;
+				p_job.errors += vformat("Instance '%s': the parent body isn't in the world: %s\n", b.plan_name, String::utf8(b.plan_target.c_str()));
+				continue;
+			}
+			target = pb->element;
+		}
+		mjsElement *att = mjs_attach(target, wrap->element, b.prefix.utf8().get_data(), "");
+		if (!att) {
+			b.plan_failed = true;
+			p_job.errors += vformat("Instance '%s': attach failed: %s\n", b.plan_name, String::utf8(mjs_getError(p_job.root)));
+			continue;
+		}
+		mjsFrame *af = mjs_asFrame(att);
+		mju_copy3(af->pos, b.frame.pos);
+		mju_copy4(af->quat, b.frame.quat);
+	}
+	if (p_job.settings.arena_size > 0) {
+		p_job.root->memory = p_job.settings.arena_size;
+	} else if (memory_set) {
+		p_job.root->memory = memory;
+	}
+}
+
+// Swaps in the compiled build (main thread, at the start of a tick), carrying the state over.
+void MujocoWorldState::_finish_compile() {
+	_wait_compile();
+	job.active = false;
+	bool editor = job.editor;
+	String reason = job.reason;
+	uint64_t t0 = job.t0;
+
+	// Keep the state of instances that survive the recompile (SPEC §6.5).
+	struct Saved {
+		MujocoModel3D *node;
+		uint64_t revision;
+		int64_t nq, nv;
+		std::vector<mjtNum> qpos, qvel, ctrl;
+	};
+	std::vector<Saved> saved;
+	double old_time = d ? d->time : 0.0;
+	if (m && d && !editor) {
+		for (InstanceBinding &b : bindings) {
+			if (!b.node || !b.model.is_valid()) {
+				continue;
+			}
+			Saved s{ b.node, b.model->get_revision(), b.ref->nq, b.ref->nv, {}, {}, {} };
+			for (int w : b.qpos) {
+				s.qpos.push_back(d->qpos[w]);
+			}
+			for (int w : b.dof) {
+				s.qvel.push_back(d->qvel[w]);
+			}
+			for (int w : b.actuator) {
+				s.ctrl.push_back(d->ctrl[w]);
+			}
+			saved.push_back(std::move(s));
+		}
+	}
+
+	std::vector<ObjectID> old_mirror_nodes;
+	for (const Mirror &mi : mirrors) {
+		old_mirror_nodes.push_back(mi.node);
+	}
+
+	_free_compiled(_use_background()); // freeing a robot's model takes milliseconds: deferred
+	bindings = std::move(job.bindings);
+	child_copies = std::move(job.child_copies);
+	root = job.root;
+	job.root = nullptr;
+	settings = job.settings;
+	static_watched = std::move(job.static_watched);
+	mirror_slots = std::move(job.slots);
+	m = job.m;
+	job.m = nullptr;
+	std::vector<std::pair<String, ObjectID>> static_geoms = std::move(job.static_geoms);
+	std::vector<MirrorRecord> mirror_records = std::move(job.mirror_records);
+	std::vector<MujocoModel3D *> order = std::move(job.order);
+	std::vector<MujocoModel3D *> failed = std::move(job.failed);
+	String errors = job.errors;
+	body_owner.clear();
+	geom_owner.clear();
+	{
+		std::vector<int> remap(bindings.size(), -1);
+		std::vector<InstanceBinding> kept;
+		for (size_t i = 0; i < bindings.size(); i++) {
+			InstanceBinding &b = bindings[i];
+			if (b.plan_failed) {
+				failed.push_back(b.node);
+				if (b.own_ref) {
+					mj_deleteModel(b.own_ref);
+				}
+				continue;
+			}
+			remap[i] = (int)kept.size();
+			kept.push_back(b);
+		}
+		for (InstanceBinding &b : kept) {
+			b.parent = b.parent >= 0 ? remap[b.parent] : -1;
+		}
+		bindings = std::move(kept);
+	}
+	if (!bindings.empty() && !m) {
+		errors += String("MuJoCo compile error: ") + String::utf8(mjs_getError(root)) + "\n";
 	}
 
 	if (!m) {
@@ -851,7 +1053,9 @@ void MujocoWorldState::_compile() {
 		}
 		bindings.clear();
 		for (MujocoModel3D *node : order) {
-			node->_mj_compiled(nullptr);
+			if (node) {
+				node->_mj_compiled(nullptr);
+			}
 		}
 		last_error = errors.strip_edges();
 		last_compile_msec = (Time::get_singleton()->get_ticks_usec() - t0) / 1000.0;
@@ -876,6 +1080,8 @@ void MujocoWorldState::_compile() {
 	}
 	static_geom_count = 0;
 	mirrors.clear();
+	pending_mirrors.clear(); // every mirrored body in the tree was compiled in
+	warned_pool_empty = false;
 	for (const MirrorRecord &mr : mirror_records) {
 		int body = mj_name2id(m, mjOBJ_BODY, mr.body_name.utf8().get_data());
 		if (body < 0 || m->body_mocapid[body] < 0) {
@@ -884,10 +1090,30 @@ void MujocoWorldState::_compile() {
 		Mirror mi;
 		mi.node = mr.node;
 		mi.rid = mr.rid;
-		mi.mocap = m->body_mocapid[body];
+		MirrorPart part;
+		part.mocap = m->body_mocapid[body];
+		mi.parts.push_back(part);
+		for (int g = m->body_geomadr[body]; g >= 0 && g < m->body_geomadr[body] + m->body_geomnum[body]; g++) {
+			mi.geoms.push_back(g);
+		}
 		mju_copy3(mi.pos, m->body_pos + 3 * body);
 		mju_copy4(mi.quat, m->body_quat + 4 * body);
+		if (CollisionObject3D *co = Object::cast_to<CollisionObject3D>(ObjectDB::get_instance(mr.node))) {
+			mi.layer = co->get_collision_layer();
+			mi.mask = co->get_collision_mask();
+			for (int c = 0; c < co->get_child_count(); c++) {
+				CollisionShape3D *cs = Object::cast_to<CollisionShape3D>(co->get_child(c));
+				mi.shape_count += (cs && !cs->is_disabled() && cs->get_shape().is_valid()) ? 1 : 0;
+			}
+		}
 		mirrors.push_back(mi);
+	}
+	_bind_pool_spares();
+	// Bodies mirrored from the pool while the compile ran: mirror them again in the new model.
+	for (ObjectID id : old_mirror_nodes) {
+		if (_mirror_index(id) < 0) {
+			pending_mirrors.push_back(id);
+		}
 	}
 	for (const std::pair<String, ObjectID> &sg : static_geoms) {
 		if (sg.first.begins_with("__static/")) {
@@ -1023,6 +1249,9 @@ void MujocoWorldState::_compile() {
 		}
 	}
 	for (MujocoModel3D *node : order) {
+		if (!node) {
+			continue; // freed while compiling
+		}
 		if (InstanceBinding *b = binding_for(node)) {
 			node->_mj_compiled(b);
 		}
@@ -1254,6 +1483,7 @@ void MujocoWorldState::physics_tick(double p_delta) {
 	if (settings.step_mode != 0 || !_should_step()) {
 		return;
 	}
+	_process_pending_mirrors();
 	_apply_moves(false);
 	ticks++;
 
@@ -1275,6 +1505,7 @@ void MujocoWorldState::manual_step(int p_substeps) {
 	if (!ensure_compiled()) {
 		return;
 	}
+	_process_pending_mirrors();
 	_apply_moves(false);
 	ticks++;
 	int n = p_substeps;
@@ -1329,7 +1560,9 @@ void MujocoWorldState::_advance(int p_substeps) {
 void MujocoWorldState::poll_static() {
 	// Godot has no transform-changed signal for nodes we don't own; comparing the few shared
 	// bodies' transforms and layers each tick is cheap (DECISIONS.md D30).
-	if (dirty || !settings.share_static_geometry) {
+	// While a compile is in flight it already captured the scene; changes made meanwhile are found
+	// against the new snapshot once it's swapped in.
+	if (dirty || job.active) {
 		return;
 	}
 	for (const StaticWatch &w : static_watched) {
@@ -1337,6 +1570,23 @@ void MujocoWorldState::poll_static() {
 			mark_dirty("shared static body changed");
 			return;
 		}
+	}
+	// Mirrors whose layers or shapes changed are re-assigned from the pool; freed ones released.
+	for (size_t i = 0; i < mirrors.size();) {
+		CollisionObject3D *co = Object::cast_to<CollisionObject3D>(ObjectDB::get_instance(mirrors[i].node));
+		if (!co || !co->is_inside_tree()) {
+			_release_mirror(i);
+			continue;
+		}
+		int shapes = 0;
+		for (int c = 0; c < co->get_child_count(); c++) {
+			CollisionShape3D *cs = Object::cast_to<CollisionShape3D>(co->get_child(c));
+			shapes += (cs && !cs->is_disabled() && cs->get_shape().is_valid()) ? 1 : 0;
+		}
+		if (co->get_collision_layer() != mirrors[i].layer || co->get_collision_mask() != mirrors[i].mask || shapes != mirrors[i].shape_count) {
+			mirror_node_added(co);
+		}
+		i++;
 	}
 }
 
@@ -1361,6 +1611,13 @@ void MujocoWorldState::_create_proxies() {
 			}
 			Proxy p;
 			uint32_t layer = 0, mask = 0;
+			auto ensure_body = [&]() {
+				if (!p.body.is_valid()) {
+					p.body = ps->body_create();
+					ps->body_set_mode(p.body, PhysicsServer3D::BODY_MODE_KINEMATIC);
+					ps->body_set_space(p.body, space);
+				}
+			};
 			for (int g = m->body_geomadr[wb]; g >= 0 && g < m->body_geomadr[wb] + m->body_geomnum[wb]; g++) {
 				if (m->geom_contype[g] == 0 && m->geom_conaffinity[g] == 0) {
 					continue;
@@ -1410,22 +1667,46 @@ void MujocoWorldState::_create_proxies() {
 						if (mid < 0) {
 							continue;
 						}
+						// Cached across recompiles and shared by instances of one model; built from
+						// MuJoCo's own convex hull (mesh_graph), so Godot hulls a few dozen points.
+						String mesh_name = mj_name(m, mjOBJ_MESH, mid).trim_prefix(b.prefix);
+						String key = b.model->get_vfs_prefix() + itos((int64_t)b.model->get_revision()) + "/" + mesh_name;
+						if (RID *cached = proxy_shape_cache.getptr(key)) {
+							ensure_body();
+							ps->body_add_shape(p.body, *cached, local);
+							layer |= (uint32_t)m->geom_contype[g];
+							mask |= (uint32_t)m->geom_conaffinity[g];
+							continue;
+						}
 						PackedVector3Array pts;
 						const float *v = m->mesh_vert + 3 * m->mesh_vertadr[mid];
-						for (int i = 0; i < m->mesh_vertnum[mid]; i++) {
-							pts.push_back(Vector3(v[3 * i], v[3 * i + 1], v[3 * i + 2]));
+						int gadr = m->mesh_graphadr[mid];
+						if (gadr >= 0) {
+							const int *graph = m->mesh_graph + gadr;
+							int numvert = graph[0];
+							const int *globalid = graph + 2 + numvert;
+							for (int i = 0; i < numvert; i++) {
+								const float *q = v + 3 * globalid[i];
+								pts.push_back(Vector3(q[0], q[1], q[2]));
+							}
+						} else {
+							for (int i = 0; i < m->mesh_vertnum[mid]; i++) {
+								pts.push_back(Vector3(v[3 * i], v[3 * i + 1], v[3 * i + 2]));
+							}
 						}
-						shape = ps->convex_polygon_shape_create();
-						ps->shape_set_data(shape, pts);
-					} break;
+						RID cached = ps->convex_polygon_shape_create();
+						ps->shape_set_data(cached, pts);
+						proxy_shape_cache[key] = cached;
+						ensure_body();
+						ps->body_add_shape(p.body, cached, local);
+						layer |= (uint32_t)m->geom_contype[g];
+						mask |= (uint32_t)m->geom_conaffinity[g];
+						continue;
+					}
 					default:
 						continue; // planes and height fields only occur in shared geometry
 				}
-				if (!p.body.is_valid()) {
-					p.body = ps->body_create();
-					ps->body_set_mode(p.body, PhysicsServer3D::BODY_MODE_KINEMATIC);
-					ps->body_set_space(p.body, space);
-				}
+				ensure_body();
 				ps->body_add_shape(p.body, shape, local);
 				p.shapes.push_back(shape);
 				layer |= (uint32_t)m->geom_contype[g];
@@ -1466,49 +1747,6 @@ void MujocoWorldState::_update_proxies() {
 	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
 	for (Proxy &p : proxies) {
 		ps->body_set_state(p.body, PhysicsServer3D::BODY_STATE_TRANSFORM, xform_from_mat(d->xpos + 3 * p.world_body, d->xmat + 9 * p.world_body));
-	}
-}
-
-// Mirror poses come from the end of Godot's previous physics step, which is the start of this tick,
-// and are extrapolated with the body's velocities to each substep, so mirrors don't trail by a tick
-// (SPEC §7.1 point 4).
-void MujocoWorldState::_read_mirrors() {
-	if (mirrors.empty()) {
-		return;
-	}
-	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
-	for (Mirror &mi : mirrors) {
-		if (!mi.rid.is_valid()) {
-			continue;
-		}
-		Transform3D t = ps->body_get_state(mi.rid, PhysicsServer3D::BODY_STATE_TRANSFORM);
-		Vector3 lin = ps->body_get_state(mi.rid, PhysicsServer3D::BODY_STATE_LINEAR_VELOCITY);
-		Vector3 ang = ps->body_get_state(mi.rid, PhysicsServer3D::BODY_STATE_ANGULAR_VELOCITY);
-		Frame f = Frame::from_transform(t);
-		mju_copy3(mi.pos, f.pos);
-		mju_copy4(mi.quat, f.quat);
-		vec_to_mj(lin, mi.lin);
-		vec_to_mj(ang, mi.ang);
-	}
-}
-
-void MujocoWorldState::_place_mirrors(double p_dt) {
-	for (Mirror &mi : mirrors) {
-		mjtNum *p = d->mocap_pos + 3 * mi.mocap;
-		mjtNum *q = d->mocap_quat + 4 * mi.mocap;
-		for (int k = 0; k < 3; k++) {
-			p[k] = mi.pos[k] + mi.lin[k] * p_dt;
-		}
-		mjtNum w = mju_norm3(mi.ang);
-		if (w * p_dt > 1e-12) {
-			mjtNum axis[3] = { mi.ang[0] / w, mi.ang[1] / w, mi.ang[2] / w };
-			mjtNum dq[4];
-			mju_axisAngle2Quat(dq, axis, w * p_dt);
-			mju_mulQuat(q, dq, mi.quat); // world-frame angular velocity
-			mju_normalize4(q);
-		} else {
-			mju_copy4(q, mi.quat);
-		}
 	}
 }
 
@@ -1576,7 +1814,7 @@ void MujocoWorldState::write_back() {
 }
 
 Error MujocoWorldState::save_mjcf(const String &p_path) {
-	ERR_FAIL_COND_V_MSG(!ensure_compiled() || !root, ERR_UNCONFIGURED, "MuJoCo world has no compiled model.");
+	ERR_FAIL_COND_V_MSG(!ensure_compiled(true) || !root, ERR_UNCONFIGURED, "MuJoCo world has no compiled model.");
 	String abs = ProjectSettings::get_singleton()->globalize_path(p_path);
 	String dir = abs.get_base_dir();
 	DirAccess::make_dir_recursive_absolute(dir);
@@ -1638,7 +1876,7 @@ struct StateHeader {
 
 PackedByteArray MujocoWorldState::save_state() {
 	PackedByteArray out;
-	ERR_FAIL_COND_V_MSG(!ensure_compiled(), out, "save_state: the MuJoCo world isn't compiled.");
+	ERR_FAIL_COND_V_MSG(!ensure_compiled(true), out, "save_state: the MuJoCo world isn't compiled.");
 	int n = mj_stateSize(m, mjSTATE_INTEGRATION);
 	StateHeader h{ STATE_MAGIC, STATE_VERSION, _signature(), accumulator, substeps_total, ticks, n };
 	out.resize(sizeof(StateHeader) + sizeof(mjtNum) * n);
@@ -1648,7 +1886,7 @@ PackedByteArray MujocoWorldState::save_state() {
 }
 
 Error MujocoWorldState::load_state(const PackedByteArray &p_state) {
-	ERR_FAIL_COND_V_MSG(!ensure_compiled(), ERR_UNCONFIGURED, "load_state: the MuJoCo world isn't compiled.");
+	ERR_FAIL_COND_V_MSG(!ensure_compiled(true), ERR_UNCONFIGURED, "load_state: the MuJoCo world isn't compiled.");
 	ERR_FAIL_COND_V_MSG(p_state.size() < (int64_t)sizeof(StateHeader), ERR_INVALID_DATA, "load_state: not a MuJoCo world state.");
 	StateHeader h;
 	memcpy(&h, p_state.ptr(), sizeof(h));
@@ -1675,6 +1913,8 @@ Dictionary MujocoWorldState::get_stats() const {
 	s["step_time_usec"] = last_step_usec;
 	s["compile_time_msec"] = last_compile_msec;
 	s["recompiles"] = recompiles;
+	s["background_compiles"] = background_compiles;
+	s["compiling"] = job.active;
 	s["contacts"] = d ? (int64_t)d->ncon : 0;
 	s["solver_iterations"] = d ? d->solver_niter[0] : 0;
 	s["adopted_bodies"] = 0;
@@ -1687,6 +1927,12 @@ Dictionary MujocoWorldState::get_stats() const {
 	s["shared_static_bodies"] = (int64_t)static_watched.size();
 	s["proxies"] = (int64_t)proxies.size();
 	s["mirrors"] = (int64_t)mirrors.size();
+	int64_t free_slots = 0;
+	for (const PoolSlot &ps : mirror_slots) {
+		free_slots += ps.used ? 0 : 1;
+	}
+	s["mirror_pool_free"] = free_slots;
+	s["mirror_pool_assignments"] = pool_assignments;
 	s["last_error"] = last_error;
 	return s;
 }
@@ -1728,20 +1974,8 @@ void MujocoServer::connect_tree(SceneTree *p_tree) {
 	tree->connect("physics_frame", callable_mp(this, &MujocoServer::_on_physics_frame));
 	tree->connect("process_frame", callable_mp(this, &MujocoServer::_on_process_frame));
 	// Shared static geometry follows bodies and shapes entering and leaving the tree (SPEC §6.4).
-	tree->connect("node_added", callable_mp(this, &MujocoServer::_on_node_changed));
-	tree->connect("node_removed", callable_mp(this, &MujocoServer::_on_node_changed));
-}
-
-void MujocoServer::_on_node_changed(Node *p_node) {
-	// Shared static bodies and mirrored bodies (and their shapes) entering or leaving the tree.
-	bool relevant = is_shareable_type(p_node);
-	if (!relevant && Object::cast_to<CollisionShape3D>(p_node)) {
-		Node *parent = p_node->get_parent();
-		relevant = parent && is_shareable_type(parent);
-	}
-	if (relevant) {
-		_on_static_shape_changed();
-	}
+	tree->connect("node_added", callable_mp(this, &MujocoServer::_on_node_added));
+	tree->connect("node_removed", callable_mp(this, &MujocoServer::_on_node_removed));
 }
 
 void MujocoServer::_on_static_shape_changed() {

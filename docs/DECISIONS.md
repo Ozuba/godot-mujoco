@@ -340,3 +340,54 @@ marks the scene unsaved, but has no undo yet. The import post-processor is moved
   model or override choice.
 - `MujocoWorld.get_contact_pairs()` (debugging) lists contacts by geom and body names. Shared geoms are named
   `__static/...` and mirror geoms `__mirror/...`.
+
+## Recompile cost (spec revision 5, #21) (user: "whatever performs better and feels more natural")
+
+### D35. Measurements behind the change
+On the reference machine (Intel Core Ultra 7 155U), MuJoCo 4.0.1's `mj_compile` takes ~118 ms for the Panda the first
+time and ~50 ms afterwards (mesh cache warm); the Go2 ~45 ms. A full world recompile with both took 146–183 ms
+synchronously (mirrors and 200 shared boxes add almost nothing): 4–11 dropped frames at 60 Hz per recompile, and the spec
+recompiled for every spawned or freed `RigidBody3D`. The spec's target (< 50 ms for two robots) isn't reachable with full
+recompiles, so the targets became "no frame hitch" and "pool operations under 0.1 ms" (§6.5).
+
+### D36. Background recompiles (§6.5)
+- **Prepare (main thread, < 1 ms):** reads the scene: instance order, prefixes, frames, attachment targets, overrides
+  (duplicated), shared Godot bodies, mirrors, pool spares, file registration.
+- **Build and compile (worker thread):** each instance's spec copy, overrides, attach, then `mj_compile`. Model specs are
+  copied under a per-model mutex, in case a model is edited meanwhile.
+- **Swap (main thread, at the start of the first tick after the compile, ~1 ms):** the old model's state is captured at
+  that moment and carried over.
+- **Deferred freeing:** freeing the old model takes ~3.5 ms; the next compile job frees it on the worker.
+
+Measured: worst frame during a Panda + Go2 recompile 1.5 ms (steady frames 0.9 ms), against 157–184 ms synchronously.
+The compile itself takes ~180 ms on the worker.
+- Synchronous compiles still happen for the first compile, any element access of an instance that isn't compiled yet
+  (a handle of a just-added instance: `_ready()` code keeps working), `save_state`/`load_state`/`save_mjcf`, `MANUAL` mode,
+  the editor (debounced), and `background_recompile = false`.
+- Handles of compiled instances keep using the current model while a compile runs. Change polling pauses during a compile,
+  because the compile already captured the scene.
+- An instance freed during a compile is scrubbed from the in-flight job.
+- Two profiling findings fixed along the way:
+  - deleting keyframes from each instance copy took 20–24 ms (`mjs_delete`), so each model now caches a keyframe-free
+    copy (`MujocoModel::get_attach_spec`);
+  - proxy convex shapes were rebuilt from every mesh vertex on each compile, so they now use MuJoCo's own hull vertices
+    (`mesh_graph`) and are cached per model across recompiles.
+
+  Visual nodes are reused when an instance's reference model didn't change.
+
+### D37. Mirror pool (§7.3)
+- Spare mocap bodies, one geom each (default 16 boxes, 16 spheres, 8 capsules, 8 cylinders), are compiled in parked
+  (position y = -10000, collisions off).
+- A body that enters the tree after compiling is queued, and handled at the next tick, once its shapes have entered too.
+  Each of its shapes takes a spare of the matching type: primitives exactly, others as their oriented bounding box.
+  The spare's size, collision bits and friction are written to `mjModel`.
+- Freed bodies park their spares. Layer or shape changes re-assign.
+- An exhausted pool warns once and schedules a background recompile, which compiles the current mirrors exactly and
+  refills the pool.
+
+Measured: 10 spawned bodies in one frame cost a 1.1 ms frame, with 0 recompiles.
+- Bug found and fixed: MuJoCo's broadphase uses per-body data computed at compile time (`body_contype`,
+  `body_conaffinity`, `body_margin` and the bounding-volume hierarchy `bvh_aabb`). Changing a geom's collision bits or size
+  at runtime was therefore ignored by collision detection. That affected the pool and also M2's runtime geom overrides
+  and `MujocoGeom.collision_layer`. `refresh_body_collision()` now recomputes them: leaves get their geom's box, inner
+  nodes the conservative union.

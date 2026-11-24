@@ -10,6 +10,7 @@
 #include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/typed_array.hpp>
 
+#include <mutex>
 #include <vector>
 
 namespace godot_mujoco {
@@ -44,6 +45,8 @@ private:
 	String parse_error;
 
 	mjSpec *named_spec = nullptr; // copy where every element has a name (see named_copy())
+	mjSpec *attach_spec = nullptr; // named_spec without keyframes: what worlds copy and attach
+	std::mutex spec_mutex; // compile workers copy specs while the main thread may edit the model
 	mjModel *ref_model = nullptr; // named_spec compiled on its own
 	bool ref_attempted = false;
 	String ref_error;
@@ -99,6 +102,11 @@ public:
 	// get_named_spec() compiled on its own. Defines the instance's own ordering of qpos, qvel,
 	// ctrl and sensordata, and its keyframes. Null on error (see get_reference_error()).
 	const mjModel *get_reference_model();
+	// Cached copy of the named spec without keyframes (deleting them is slow, ~20 ms per model).
+	mjSpec *get_attach_spec();
+	// Thread-safe copies, for compile workers (null if the cached specs aren't built).
+	mjSpec *copy_attach_spec();
+	mjSpec *copy_named_spec();
 	String get_reference_error() const { return ref_error; }
 	uint64_t get_revision() const { return revision; }
 	// Prefix under which this model's files live in a world's merged VFS.

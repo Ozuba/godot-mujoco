@@ -88,10 +88,11 @@ func _physics_process(_d: float) -> void:
 		add_child(other)
 		other_handle = other.body("box")
 	if tick == 111:
+		# The new instance's handle compiles it synchronously (SPEC §6.5): it is usable at once.
+		check("new_instance_handle_valid", other_handle.is_valid())
 		var s := world.get_stats()
 		check("state_kept_across_recompile", absf(inst.joint("hinge").position - hinge_before) > 0 and absf(inst.joint("hinge").position - hinge_before) < 0.05, inst.joint("hinge").position - hinge_before)
 		check("recompiled", int(s["recompiles"]) >= 2, s["recompiles"])
-		check("new_instance_handle_valid", other_handle.is_valid())
 		other.queue_free()
 	if tick == 113:
 		check("handle_invalid_after_removal", not other_handle.is_valid())

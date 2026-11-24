@@ -86,14 +86,14 @@ func _physics_process(_d: float) -> void:
 		check("contact_other_is_node", other == get_node("Log"), str(other))
 		rec = s["recompiles"]
 		crate.position.x += 1.0 # moving a shared body recompiles (SPEC §6.4)
-	if tick == 122:
+	if tick == 140: # background recompile: swapped in a few ticks later (SPEC §6.5)
 		check("move_recompiles", int(world.get_stats()["recompiles"]) == rec + 1, int(world.get_stats()["recompiles"]) - rec)
 		rec = world.get_stats()["recompiles"]
 		_static("Added", BoxShape3D.new(), Transform3D(Basis(), Vector3(14, 0, 0)))
-	if tick == 124:
+	if tick == 160:
 		check("add_recompiles", int(world.get_stats()["recompiles"]) == rec + 1, int(world.get_stats()["recompiles"]) - rec)
 		check("added_shared", int(world.get_stats()["shared_static_geoms"]) == 7, world.get_stats()["shared_static_geoms"])
 		rec = world.get_stats()["recompiles"]
-	if tick == 130:
+	if tick == 175:
 		check("no_recompile_when_still", int(world.get_stats()["recompiles"]) == rec)
 		finish(ok, r)

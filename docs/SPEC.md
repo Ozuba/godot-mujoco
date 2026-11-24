@@ -233,6 +233,8 @@ At most one per `World3D`; a second is an error. Without it, the world uses Proj
 | `mirror_layers` | `.../mirror_layers` | layer 1 | Layers whose moving Godot bodies get mirrors (§7.3). |
 | `adoptable_layers` | `.../adoptable_layers` | layer 1 | Layers whose `RigidBody3D`s may be adopted (§7.5). |
 | `adoption_pool` | `.../adoption_pool` | `{"box": 8, "sphere": 4, "capsule": 4, "cylinder": 4}` | Spare bodies compiled into the world. |
+| `mirror_pool` | `.../mirror_pool` | `{"box": 16, "sphere": 16, "capsule": 8, "cylinder": 8}` | Spare mocap bodies for mirrors that appear after compiling (§7.3). |
+| `background_recompile` | `.../background_recompile` | true | Compile on a worker thread and swap when done (§6.5). |
 | `proxies` | `.../proxies` | true | §7.2. |
 | `threaded` | `.../threaded` | false | §7.6. |
 | `debug_draw` | — | 0 | Flags: geoms, collision geoms, contacts, contact forces, centers of mass, joint axes, interaction volumes, adopted bodies. |
@@ -325,12 +327,17 @@ Godot's `collision_layer` / `collision_mask` and MuJoCo's `contype` / `conaffini
 ### 6.5 Runtime changes: what triggers a recompile
 | Change | Handling |
 |---|---|
-| Instance added or removed; `model`, `up_axis`, `keyframe` changed; model reloaded or its spec edited; an override that changes structure (adding or removing elements, changing a geom or joint type); shared static body added, removed or moved; mirrored body added or removed | Recompile at the start of the next tick with `mj_recompile`, keeping the state of joints and bodies that still exist. |
+| Instance added or removed; `model` or `up_axis` changed; model reloaded or its spec edited; an override that changes structure (adding or removing elements, changing a geom or joint type); shared static body added, removed or moved | Recompile in the background (below), keeping the state of joints and bodies that still exist. |
+| Mirrored body added, removed, or its layers or shapes changed | No recompile: its shapes take spare mirror bodies from the mirror pool (§7.3). A removed mirror is parked. |
 | Override or handle write of a numeric parameter: geom size (primitives), friction, `solref`, `solimp`, mass, inertia, center of mass, damping, stiffness, armature, limits, gains, ranges; world settings | Written to `mjModel` / `mjOption` directly; derived fields updated (`geom_rbound`, `geom_aabb`, `mj_setConst`). No recompile. |
 | Welded instance moved | Its root bodies' `body_pos` / `body_quat` updated directly. No recompile. |
 | Joint positions and velocities, body velocities, controls, applied forces | Written to `mjData`. |
 
-**Recompiles are logged** with their reason and counted in `get_stats()`. They are meant for occasional changes, like spawning a robot, not every frame. Target: recompiling a world with two robots and a few hundred shared geoms takes under 50 ms.
+**Recompiles are logged** with their reason and counted in `get_stats()`. They are meant for occasional changes, like spawning a robot, not every frame.
+
+**Background recompiles.** MuJoCo's compiler takes about 50 ms per Menagerie robot even with its mesh cache (measured: Panda + Go2 recompile in ~150 ms), which would be a visible hitch. So the world prepares the new spec on the main thread (it reads the scene), compiles it on a worker thread while the current model keeps simulating, and swaps at the start of the first tick after the compile finishes, carrying the state over at that moment. Changes therefore take effect a few ticks late (the compile time), with no frame hitch. Exceptions, which compile synchronously: the first compile of a world, any access that needs an element that isn't compiled yet (e.g. a handle of an instance added this frame), `MANUAL` mode, the editor (debounced), and the Project Setting / `MujocoWorld` property `background_recompile = false` (for strict determinism).
+
+**Targets:** no frame hitch from recompiles (background); a mirror taking pool spares, a runtime override or an adoption costs under 0.1 ms.
 
 ## 7. Simulation loop and interaction
 
@@ -361,7 +368,8 @@ The world runs on `SceneTree.physics_frame`, which Godot emits before any node's
 ### 7.3 Mirrors (Godot → MuJoCo)
 - **Included:** `AnimatableBody3D`, `CharacterBody3D`, and `RigidBody3D`s that aren't adopted, on `mirror_layers`. Each gets a mocap body with its shapes (§6.4 mapping).
 - **Updates:** the body's pose and velocities are read from `PhysicsServer3D` once per tick (the end of Godot's previous step) and the mocap pose is set before every substep, extrapolated with those velocities (§7.1 point 4).
-- **Changes:** mirrored bodies entering or leaving the tree, or changing layers or shapes, recompile; their motion never does. Shapes map as in §6.4, relative to the body; height maps and world boundaries are static geometry only.
+- **Mirror pool:** bodies present when the world compiles get exact mirrors compiled in. Bodies that appear later take spare mocap bodies from a pool compiled into the world (`mirror_pool`, default `{"box": 16, "sphere": 16, "capsule": 8, "cylinder": 8}`), one per shape: primitives map exactly, other convex shapes become their oriented bounding box. No recompile. A removed mirror's bodies are parked (moved away, collisions off) and returned to the pool. When the pool runs out, the world schedules a background recompile, which compiles the current mirrors exactly and refills the pool; until then the new body isn't mirrored (warned once).
+- **Changes:** layers or shapes of a mirrored body changing re-assign its pool spares; motion never recompiles. Shapes map as in §6.4, relative to the body; height maps and world boundaries are static geometry only.
 - **Contacts** with a mirror report the Godot node as `other` (§5.4). `MujocoWorld.get_contact_pairs()` lists all current contacts by geom and body name, for debugging.
 - **Behaviour in MuJoCo:** mirrors push MuJoCo bodies; MuJoCo doesn't push them back. A robot driving into a door or a Godot crate outside its interaction volume is blocked.
 
@@ -478,7 +486,7 @@ Building the world (§6) is separate from stepping it. A future headless mode co
 | **M2 Composition, editing and control** (done) | Nested instances, `overrides` and override properties (compile time and runtime), spec editing from code, `MANUAL` mode, `MujocoWorld` settings (incl. space gravity and pause), `MujocoController`, `save_state` / `load_state`, contact signals | An arm with a gripper composed in Godot behaves like the hand-merged MJCF in `simulate` within tolerance. A runtime damping override takes effect with zero recompiles. The world's `save_mjcf` output reloads in MuJoCo and reproduces the trajectory within 1e-6 rad over 5 s. A `_substep` PD controller runs at 500 Hz and matches the same controller run inside `simulate`. Loading a saved state and replaying the same controls reproduces the trajectory bit for bit. |
 | **M3 Shared geometry and proxies** (done) | Static sharing, shape mapping, collision filtering, proxies, convex decomposition tool | A free-floating MuJoCo box dropped onto shared, decomposed level geometry rests without penetrating more than its margin. A Godot raycast hits a moving arm link and returns its `MujocoBody` handle. A Jolt ball rolled into the arm bounces off it, with the separate physics thread off and on. |
 | **M4 Mirrors** (done) | Mocap mirrors of kinematic and non-adopted rigid Godot bodies | An `AnimatableBody3D` door pushes a free MuJoCo object. A wheeled MuJoCo robot can't drive through a Godot `CharacterBody3D`. MuJoCo reports no contacts between mirrors and shared static geoms, or between two mirrors (§6.3). |
-| **M5 Adoption** | Interaction volumes, pool, handover both ways, adoption policies | The arm grasps a Jolt `RigidBody3D` box inside its volume and lifts it; the released box comes to rest in Godot physics. Momentum is conserved across each handover within 1e-9 relative. No recompiles happen during the test. An `"exact"` convex-mesh tool recompiles once on its first adoption and never again. |
+| **M5 Adoption** | Interaction volumes, pool, handover both ways, adoption policies; mirror pool; background recompiles | The arm grasps a Jolt `RigidBody3D` box inside its volume and lifts it; the released box comes to rest in Godot physics. Momentum is conserved across each handover within 1e-9 relative. No recompiles happen during the test. An `"exact"` convex-mesh tool recompiles once on its first adoption and never again. |
 | **M6 Polish** | Threading, debug draw, inspector plugin, import as editable scene (§14.2 #20), performance targets (§11.1) | Threaded mode behaves identically apart from the documented extra tick of lag. Targets met on the reference machine. |
 
 ## 14. Decisions and open questions
@@ -511,6 +519,7 @@ Deciding question 1 also fixed a revision 3 bug: runtime loading couldn't work i
 | 17 | Handle identity | One handle object per element and instance. | §5.4 |
 | 18 | Attachment offset | Stored in `offset_transform`; the node's transform is driven. | §5.3 |
 | 19 | Posing and driving robots without scripts | `pose/<joint>` and `control/<actuator>` properties: initial state in the editor, live values at runtime, animatable. | §5.2 |
+| 21 | Recompile cost | Measured ~50 ms per robot in MuJoCo's compiler: recompiles run in the background and swap when done; spawned and freed mirrors use a pool and never recompile. | §6.5, §7.3 |
 | 20 | Editable visuals | An import option producing a scene (instance plus attachments with real mesh nodes), like glTF; replaces `visual_layers`/`material_override`. Planned for M6. | §8, §13 |
 
 ### 14.3 Open

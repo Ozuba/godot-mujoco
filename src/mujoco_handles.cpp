@@ -2,6 +2,7 @@
 
 #include "mj_util.h"
 #include "mujoco_model_3d.h"
+#include "mujoco_overrides.h"
 #include "mujoco_world_state.h"
 
 #include <godot_cpp/classes/engine.hpp>
@@ -621,6 +622,7 @@ int MujocoGeom::get_collision_layer() const {
 void MujocoGeom::set_collision_layer(int p_layer) {
 	RESOLVE_W_OR();
 	r.w->m->geom_contype[r.id] = p_layer;
+	refresh_body_collision(r.w->m, r.w->m->geom_bodyid[r.id]);
 }
 
 int MujocoGeom::get_collision_mask() const {
@@ -631,6 +633,7 @@ int MujocoGeom::get_collision_mask() const {
 void MujocoGeom::set_collision_mask(int p_mask) {
 	RESOLVE_W_OR();
 	r.w->m->geom_conaffinity[r.id] = p_mask;
+	refresh_body_collision(r.w->m, r.w->m->geom_bodyid[r.id]);
 }
 
 void MujocoGeom::_bind_methods() {

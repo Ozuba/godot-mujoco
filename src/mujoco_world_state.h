@@ -11,10 +11,14 @@
 #include <godot_cpp/classes/object.hpp>
 #include <godot_cpp/templates/hash_map.hpp>
 
+#include <atomic>
+#include <string>
+#include <thread>
 #include <vector>
 
 namespace godot {
 class SceneTree;
+class CollisionObject3D;
 }
 
 namespace godot_mujoco {
@@ -46,6 +50,8 @@ struct WorldSettings {
 	double share_radius = 0.0;
 	bool proxies = true;
 	int64_t mirror_layers = 1;
+	Dictionary mirror_pool; // primitive type name -> spare count (SPEC §7.3)
+	bool background_recompile = true;
 
 	static WorldSettings from_project_settings();
 	static void register_project_settings();
@@ -75,6 +81,12 @@ struct InstanceBinding {
 	};
 	std::vector<Local> welded_roots, world_geoms, world_sites;
 	bool pending_move = false;
+	// Compile plan, recorded on the main thread and carried out on the compile worker.
+	std::string plan_target; // parent body (full world name), "" for the root world body
+	std::string plan_vfs_prefix;
+	Dictionary plan_overrides;
+	String plan_name;
+	bool plan_failed = false;
 	const std::vector<int> *ids_for(mjtObj p_type) const;
 };
 
@@ -124,17 +136,65 @@ public:
 	std::vector<ObjectID> geom_static; // world geom id -> StaticBody3D it was shared from
 	int static_geom_count = 0;
 
-	// Mirrors (SPEC §7.3): mocap bodies following moving Godot bodies.
+	// Mirrors (SPEC §7.3): mocap bodies following moving Godot bodies. Bodies present at compile
+	// time have exact mirrors compiled in; later ones take spare mocap bodies from the pool.
+	struct PoolSlot {
+		int type = -1; // mjtGeom
+		int body = -1;
+		int mocap = -1;
+		int geom = -1;
+		bool used = false;
+	};
+	std::vector<PoolSlot> mirror_slots;
+	struct MirrorPart {
+		int mocap = -1;
+		Frame local; // relative to the Godot body
+		int slot = -1; // pool slot, -1 for a compiled-in mirror body
+	};
 	struct Mirror {
 		ObjectID node;
 		RID rid;
-		int mocap = -1;
+		std::vector<MirrorPart> parts;
+		std::vector<int> geoms; // world geom ids (compiled or pool)
+		uint32_t layer = 0;
+		uint32_t mask = 0;
+		int shape_count = 0;
 		mjtNum pos[3] = { 0, 0, 0 };
 		mjtNum quat[4] = { 1, 0, 0, 0 };
 		mjtNum lin[3] = { 0, 0, 0 };
 		mjtNum ang[3] = { 0, 0, 0 };
 	};
 	std::vector<Mirror> mirrors;
+	std::vector<ObjectID> pending_mirrors; // added or changed since the last tick
+
+	// Background recompiles (SPEC §6.5): prepared on the main thread, compiled on a worker,
+	// swapped in at the start of a tick. The old model keeps simulating meanwhile.
+	struct CompileJob {
+		bool active = false;
+		std::atomic<bool> done{ false };
+		std::thread thread;
+		mjSpec *root = nullptr;
+		mjModel *m = nullptr;
+		std::vector<mjSpec *> child_copies;
+		std::vector<InstanceBinding> bindings;
+		WorldSettings settings;
+		std::vector<StaticWatch> static_watched;
+		std::vector<PoolSlot> slots;
+		std::vector<std::pair<String, ObjectID>> static_geoms;
+		std::vector<MirrorRecord> mirror_records;
+		std::vector<MujocoModel3D *> order, failed;
+		String errors, reason;
+		uint64_t t0 = 0;
+		bool editor = false;
+	};
+	CompileJob job;
+	// Old models, data and specs from swaps, freed off the main thread by the next compile job.
+	std::vector<mjModel *> garbage_models;
+	std::vector<mjData *> garbage_data;
+	std::vector<mjSpec *> garbage_specs;
+	int64_t background_compiles = 0;
+	bool warned_pool_empty = false;
+	int64_t pool_assignments = 0;
 
 	// Proxies (SPEC §7.2): kinematic bodies in Godot's physics server following MuJoCo bodies.
 	struct Proxy {
@@ -144,6 +204,8 @@ public:
 		Ref<MujocoBody> handle;
 	};
 	std::vector<Proxy> proxies;
+	// Convex proxy shapes of meshes, kept across recompiles (key: model, file revision, mesh).
+	HashMap<String, RID> proxy_shape_cache;
 
 	MujocoWorldState();
 	~MujocoWorldState();
@@ -162,8 +224,11 @@ public:
 	// The MujocoWorld node's settings changed: options are written directly, no recompile.
 	void settings_changed(bool p_needs_recompile);
 
-	// Compiles now if changes are pending. Returns true if a model is available.
-	bool ensure_compiled();
+	// Applies pending changes: swaps in a finished background compile, or starts one. With
+	// p_force_sync (or when there's no model yet, in MANUAL mode, in the editor, or with
+	// background_recompile off) it compiles before returning. Returns true if a model is available.
+	bool ensure_compiled(bool p_force_sync = false);
+	bool is_compiling() const { return job.active; }
 	void physics_tick(double p_delta);
 	void manual_step(int p_substeps);
 	void editor_process();
@@ -185,11 +250,20 @@ public:
 	// Marks the world dirty if a shared static body moved or changed (SPEC §6.4), or a mirrored body's
 	// layers or shapes changed.
 	void poll_static();
-	void static_scene_changed() { mark_dirty("shared or mirrored Godot bodies changed"); }
+	void static_scene_changed() { mark_dirty("shared static geometry changed"); }
+	// A body that may be mirrored entered, left or changed (SPEC §7.3): handled through the pool.
+	void mirror_node_added(Node *p_node);
+	void mirror_node_removed(Node *p_node);
 
 private:
-	void _free_compiled();
-	void _compile();
+	void _free_compiled(bool p_defer = false);
+	void _free_garbage();
+	void _compile(); // synchronous
+	void _prepare_compile();
+	void _start_background_compile();
+	void _wait_compile();
+	void _finish_compile();
+	void _build_instances(CompileJob &p_job);
 	void _apply_moves(bool p_editor);
 	bool _add_model_files(const Ref<MujocoModel> &p_model);
 	void _emit_compiled(bool p_ok, const String &p_message);
@@ -200,10 +274,17 @@ private:
 	void _update_contacts();
 	uint64_t _signature() const;
 	bool _nested_frame(const InstanceBinding &b, Frame &r_frame) const;
+	bool _use_background() const;
 	void _create_proxies();
 	void _free_proxies();
 	void _update_proxies();
 	void _read_mirrors();
+	void _process_pending_mirrors();
+	bool _assign_pool_mirror(CollisionObject3D *p_body);
+	void _release_mirror(size_t p_index);
+	int _mirror_index(ObjectID p_node) const;
+	void _add_pool_spares(mjSpec *p_spec);
+	void _bind_pool_spares();
 	void _place_mirrors(double p_dt_since_tick);
 };
 
@@ -217,7 +298,9 @@ class MujocoServer : public Object {
 
 	void _on_physics_frame();
 	void _on_process_frame();
-	void _on_node_changed(Node *p_node);
+	void _on_node_added(Node *p_node);
+	void _on_node_removed(Node *p_node);
+	MujocoWorldState *_world_of(Node *p_node);
 	void _on_static_shape_changed();
 
 protected:
