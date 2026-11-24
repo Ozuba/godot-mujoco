@@ -19,6 +19,7 @@ func _ready() -> void:
 	if arg("scene", "arm") == "arm":
 		inst.model = load("res://models/menagerie/franka_emika_panda/panda.mjcf")
 		inst.keyframe = "home"
+		inst.interaction_radius = 0.05 # include the adoption query in the measured tick
 		add_child(inst)
 		for k in 50: # ~50 shared static geoms around the arm: a table and clutter
 			var b := StaticBody3D.new()

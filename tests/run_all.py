@@ -263,6 +263,14 @@ def main():
     add("Editor behaviour (§9.3)", r, "compiles (%s visual nodes), %s ticks, write ignored %s, %s recompile for 20 edits, %s for a move, %s nodes saved" % (
         r.get("visual_nodes"), r.get("ticks"), r.get("write_ignored"), r.get("recompiles_for_20_edits"), r.get("recompiles_for_move"), r.get("saved_node_count")) if "ticks" in r else "")
 
+    # Interaction demo (demo/interaction.tscn): every kind of interaction at once, threaded.
+    out = os.path.join(work, "interaction.json")
+    code, log = godot(["--headless", "--path", DEMO, "--audio-driver", "Dummy", "--fixed-fps", "60", "res://interaction.tscn",
+                       "--", "--smoke=" + out], timeout=300)
+    r = result_line(log) or {"passed": False, "error": "no result (exit %d)" % code}
+    add("Interaction demo: grasp, ball rain, turnstile", r, "%s pick-and-place cycles, %s boxes in the bin; Go2 pushed %.2f m, standing %s; crates swept %.2f m; %s mirrors" % (
+        r.get("cycles"), r.get("boxes_in_bin"), r.get("go2_max_push", 0), r.get("go2_standing"), r.get("crates_moved", 0), r.get("mirrors")) if "cycles" in r else "")
+
     # Export test: .pck of the demo, run next to a copy of the engine binary with no sources.
     exp = os.path.join(work, "export")
     os.makedirs(exp)

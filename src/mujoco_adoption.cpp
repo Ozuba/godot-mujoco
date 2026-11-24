@@ -645,6 +645,13 @@ void MujocoWorldState::_adoption_pass() {
 	q->set_collision_mask((uint32_t)settings.adoptable_layers);
 	q->set_collide_with_areas(false);
 	q->set_collide_with_bodies(true);
+	// Proxies are never adopted, and testing a sphere against their hulls (hundreds of faces) costs
+	// far more than the rest of the query: every link's volume overlaps its neighbours' proxies.
+	TypedArray<RID> exclude;
+	for (const Proxy &p : proxies) {
+		exclude.push_back(p.body);
+	}
+	q->set_exclude(exclude);
 	for (const InstanceBinding &bi : bindings) {
 		if (!bi.node || bi.node->get_interaction_radius() <= 0) {
 			continue;

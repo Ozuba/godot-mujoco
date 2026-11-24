@@ -521,3 +521,23 @@ frame. The model now holds its reference model in a `std::shared_ptr`, and each 
 lives until the world rebinds to the new one. The worker's per-instance reference compile (structural overrides) now
 uses the world's file set, not the model's, which a reimport could free during a background compile. The editor test
 presses "Reimport model" and checks the world recompiles with working handles; on the old code it reproduces the crash.
+
+### D47. Adoption queries exclude proxies (§7.4, §11.1)
+The interaction demo measured 7 ms per tick in `_adoption_pass`: one sphere query per link of the Panda, each
+overlapping the neighbouring links' proxies, whose convex hulls (hundreds of faces) are expensive to test against a
+sphere (~630 µs per query, ~12 hits, none of them adoptable). Proxies are now excluded from the query; the pass costs
+~70 µs. The performance test's arm now has an interaction volume, so the measured tick includes the query (241 µs
+median against the 500 µs target; the old code fails it).
+
+### D48. Interaction demo
+`demo/interaction.tscn` runs every interaction at once: the Panda picks Godot boxes off a pedestal (adopted while held)
+and drops them into a Godot bin; Godot balls rain on a Go2 standing under a PD controller (proxies and mirrors); a
+Godot `AnimatableBody3D` turnstile sweeps 15 MuJoCo crates around a Godot pen; clicks throw balls. Notes from building it:
+- **Menagerie's Panda gripper squeezes with ~1.5 N** at 3 cm (bias −100 N/m on the tendon), so a held box creeps out
+  of the fingertip pads during a swing. The demo makes it 10× stiffer with `overrides` on `actuator8`'s
+  `gainprm`/`biasprm` (same 0–255 → 0–4 cm mapping).
+- **The Go2 model sets `cone = elliptic`, `impratio = 100`**, which the world settings replace (warned); the demo sets
+  them on `MujocoWorld`.
+- **Released boxes keep the arm's momentum**, so the arm stops before opening, and the bin is placed under the hand at
+  the first drop (one background recompile).
+- `-- --smoke=<json>` checks every interaction headless; the test runner runs it (threaded stepping on).
