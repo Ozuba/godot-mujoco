@@ -14,6 +14,10 @@ for model in franka_emika_panda unitree_go2; do
   ln -sfn "$src/assets" "$dst/assets"
   cp "$src"/*.xml "$dst/"
   cp "$src/scene.xml" "$dst/scene.mjcf"
+  # Composition test (M2): the arm without hand, the hand alone, and the hand-merged arm.
+  for f in panda_nohand hand panda; do
+    [ -f "$src/$f.xml" ] && cp "$src/$f.xml" "$dst/$f.mjcf"
+  done
   cp "$src/LICENSE" "$dst/LICENSE"
 done
 echo "models linked into $PROJECT/models/menagerie"

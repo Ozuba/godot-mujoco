@@ -4,9 +4,11 @@ MuJoCo as a physics co-solver for Godot 4: robots and mechanisms are MuJoCo mode
 next to Godot's own physics engine. The design is in [docs/SPEC.md](docs/SPEC.md), and decisions taken while
 implementing it are in [docs/DECISIONS.md](docs/DECISIONS.md).
 
-**Status: milestone M1 (core) is complete.** Models import from MJCF and URDF and simulate inside a
-`World3D`, with visuals, handles and attachments. Composition, overrides, controllers, shared geometry, proxies,
-mirrors and adoption are later milestones (SPEC §13).
+**Status: milestones M1 (core) and M2 (composition, editing and control) are complete.** Models import
+from MJCF and URDF and simulate inside a `World3D`, with visuals, handles and attachments. They compose through the scene
+tree, take per-instance overrides (also as inspector properties), can be built and edited in code, and run
+per-substep controllers. World state can be saved and loaded. Shared geometry, proxies, mirrors and adoption are
+later milestones (SPEC §13).
 
 ## Pinned dependencies
 
@@ -56,6 +58,10 @@ $GODOT --headless --path . --fixed-fps 60 res://main.tscn -- --test=pendulum
 | `compare` + `tests/reference.py` | Panda and Go2 joint trajectories under the same controls match the official MuJoCo bindings within 1e-6 rad over 5 s |
 | `import_models`, `render_models` | the Menagerie models and the Collada URDF import, build visuals, simulate and render |
 | `api` | handles and instance methods: contacts, sensors, forces, teleport, reset, state kept across a runtime recompile, invalid handles after removal |
+| `compose` + `tests/reference.py --mode compose` | Panda arm + hand composed with a `MujocoAttachment3D` matches the hand-merged `panda.xml` |
+| `controller` + `--mode controller` | a GDScript `MujocoController._substep` PD loop runs at 500 Hz and matches the same controller in MuJoCo (`mjcb_control`) |
+| `state` | `save_state` / `load_state`, then replaying the same controls, is bit identical; states from other worlds are rejected |
+| `m2_api` | runtime override (zero recompiles), override properties, model built in code == MJCF, `MANUAL` stepping, `options_source`, space gravity, pause, contact signals |
 | `tick_order` | MuJoCo steps before Godot's physics server in the same tick, with the separate physics thread off and on |
 | `time_scale` | at `Engine.time_scale = 0.5`, MuJoCo time is exactly half of physics time over 60 s |
 | editor (`addons/mujoco_editor_test`) | SPEC §9.3 in the real editor: compiles, never steps, read-only handles, debounced recompiles, nothing generated saved |
@@ -76,6 +82,22 @@ arm.keyframe = "home"
 add_child(arm)
 arm.actuator("actuator1").control = 0.5             # applied in the next tick
 print(arm.joint("joint1").position, arm.body("hand").global_transform)
+arm.set("joint/joint1/damping", 2.0)                # override: written to MuJoCo, no recompile
+```
+
+Composition: put a `MujocoAttachment3D` (body or site) under an instance and another `MujocoModel3D` under it; the
+child model is merged into the parent at the attachment. Per-substep control: add a `MujocoController` child with a
+`_substep(model, dt)` method. Models can also be built in code:
+
+```gdscript
+var m := MujocoModel.new()
+var pole := m.get_world_body().add_body("pole")
+pole.pos = Vector3(0, 0, 1)
+var hinge := pole.add_joint("hinge")
+hinge.type = 3   # mjJNT_HINGE
+var rod := pole.add_geom("rod")
+rod.fromto = PackedFloat64Array([0, 0, 0, 0, 0, -0.5])
+rod.size = PackedFloat64Array([0.02, 0, 0])   # packed arrays keep double precision
 ```
 
 - **Model files** are imported:
@@ -94,8 +116,7 @@ print(arm.joint("joint1").position, arm.body("hand").global_transform)
 
 - `visuals = SERVER` falls back to `NODES`. Height fields aren't drawn.
 - `concave_collision = DECOMPOSE` falls back to `HULL`.
-- Textures defined by six separate cube-face files (`cubefiles`) aren't supported (DECISIONS.md D14).
-- `MujocoWorld` has no settings properties, `MANUAL` stepping or state save and load yet (M2).
+- Mesh vertex and face data of a spec element can be set but not read back (no C accessor; DECISIONS.md D22).
 - Linux x86_64 only.
 
 ## Licences

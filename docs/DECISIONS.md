@@ -171,3 +171,92 @@ shared libraries. `--export-pack` doesn't copy GDExtension libraries; a full exp
 using the `[dependencies]` section of `godot_mujoco.gdextension` for `libmujoco`. The extension finds
 `libmujoco` through its `$ORIGIN` RPATH. The test also lists the `.pck` and checks it holds no `.mjcf`,
 `.xml`, `.urdf`, `.dae`, `.obj` or `.stl` files.
+
+## M2 (composition, editing and control)
+
+### D22. Spec bindings (§5.6)
+`tools/gen_spec_fields.py` turns the pinned `mjspec.h` into field tables (name, kind, offset, count)
+at build time; CMake runs it, using the Python that godot-cpp's build already needs. One generic
+`MujocoSpecElement` exposes every field as a property (`_get`/`_set`/`_get_property_list`), with a
+subclass per element kind for the methods that differ (`MujocoSpecBody.add_body()`, ...,
+`MujocoSpecActuator.set_to_position()`).
+Value types:
+- one number is a `float` or `int`;
+- 2 or 3 doubles are a `Vector2` or `Vector3`;
+- `*quat` fields are a `Quaternion`, converted from MuJoCo's (w, x, y, z) order;
+- `rgba` is a `Color`;
+- strings are `String`; string vectors are `PackedStringArray`;
+- longer arrays are packed arrays.
+
+Godot's vectors are single precision, so exact values (to reproduce an MJCF file bit for bit) are set
+through `PackedFloat64Array`, which every numeric field accepts. A single number sets the first
+element of an array, e.g. the linear coefficient of joint `damping`, whose higher polynomial
+coefficients stay. Float and int vectors (mesh `uservert`, `userface`) have no C getter, so they're
+write-only, through methods like `add_mesh()`. Reading them would mean assuming `std::vector`'s
+memory layout across the library boundary (D14).
+`attach(child, at, prefix)` copies the child spec into the model. The child's files join the file
+set under `attached/<prefix>`, its keyframes are dropped, and a site target becomes a frame at the site's pose.
+A model edited in code regenerates its MJCF text when saved.
+
+### D23. Overrides (§5.2, §6.5)
+- The runtime table (`src/mujoco_overrides.cpp`) lists the attributes written to `mjModel` without
+  recompiling:
+  - joint: damping, armature, frictionloss, stiffness, range, springref, margin, solreflimit, solimplimit;
+  - geom: friction, rgba, solref, solimp, solmix, margin, gap, condim, contype, conaffinity, priority, and size for primitives (bounds updated);
+  - body: mass, diaginertia, gravcomp, pos, quat;
+  - actuator: ctrlrange, forcerange, gainprm, biasprm, kp, kv;
+  - site: pos, quat, size, rgba;
+  - tendon: stiffness, damping, frictionloss, range, margin.
+
+  Mass and inertia changes recompute the model's constants with a scratch `mjData`
+  (`mj_setConst` would otherwise reset the simulation's state). `gear` stays compile-time only,
+  because `actuator_gear` is sized by outputs in MuJoCo 4.
+- Any other attribute is set on the instance's spec copy at compile time: by mjs field name, with MJCF
+  aliases (`solreflimit` → `solref_limit`, `diaginertia` → `inertia`) and the actuator shortcuts `kp`/`kv`.
+  Changing one at runtime recompiles. An instance with such (structural) overrides gets its own reference
+  model, compiled from its overridden copy, so its array layout and keyframes stay right.
+- The override properties list the runtime-table attributes of every named element. Unnamed
+  elements have internal names and are left out. Values shown are the reference model's until overridden.
+
+### D24. Composition details (§6.2)
+- The nested instance's frame is computed from local transforms: site pose × `offset_transform` × the
+  instance's transform relative to its attachment × up-axis difference. It doesn't depend on where the
+  attachment currently is, so the attachment following its body every tick doesn't move the nested
+  instance. A changed local transform (e.g. a new offset) moves its root bodies at runtime, without
+  recompiling.
+- Attaching to a site attaches to the site's body at the site's pose. Attaching to `world` is supported
+  for root parents only.
+- The composition test mounts Menagerie's `hand.xml` on `panda_nohand.xml`'s `link7` with the offset that
+  reproduces `panda.xml` (z = 0.107 m, +135° about z, because `hand.xml` already turns the hand 180°). It
+  matches `panda.xml` as closely as the uncomposed arm does (6.47e-8 vs 6.46e-8 rad).
+
+### D25. Controllers (§5.7)
+`mjcb_control` is a process-wide MuJoCo callback. The world sets a thread-local "stepping world" around
+its `mj_step` loop, and the callback runs that world's controllers only then. The extra forward passes
+(after a tick, after handle writes, after `load_state`) don't run controllers, so `_substep` runs once
+per substep, as in MuJoCo's own loop. Handle writes inside `_substep` don't trigger forward passes, and
+nothing recompiles during a step. Mass and inertia overrides set inside a step are applied after it.
+
+### D26. World settings, gravity, pause (§5.5)
+- `MujocoWorld` properties start from Project Settings. `options_source` seeds a setting from the
+  model's `<option>` when the node's value equals the Project Setting and the Project Setting is at its
+  built-in default.
+- Gravity is read every tick from the World3D's physics space (`AREA_PARAM_GRAVITY` ×
+  `AREA_PARAM_GRAVITY_VECTOR` of the space's default area), unless `custom_gravity` is on.
+- The world doesn't step while the SceneTree is paused unless the `MujocoWorld` node can process
+  (`process_mode` ALWAYS, also when inherited). Without a `MujocoWorld`, it stops.
+- `step(-1)` advances one tick's worth through the accumulator, independent of `Engine.time_scale`.
+
+### D27. State save and load (§5.5)
+The state is a header plus `mj_getState(mjSTATE_INTEGRATION)`. The header holds a magic number, version,
+world signature, substep accumulator, tick and substep counters. In MuJoCo 4, `mjSTATE_INTEGRATION`
+includes plastic state and the warm start. The signature hashes the model's sizes and its name buffer,
+so a state from a different compiled world is rejected. Replaying the same controls after a load is bit
+identical (tested). Adoption assignments join the state in M5.
+
+### D28. Handles and contact signals (§5.4)
+Instances cache handles by kind and name, so `arm.body("hand")` always returns the same object, and
+signals connect to it. `contact_monitor` registers the handle with the world, which keeps it alive while
+monitoring. After a recompile, contact sets restart without emitting, because body ids change. The `other`
+argument is the other body's handle; for geoms on a model's world body (e.g. a floor in the model) it is
+that instance's `body("world")` handle.

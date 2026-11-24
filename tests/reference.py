@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Replays tests/project/tests/compare.gd with the official MuJoCo bindings and compares qpos.
 
-usage: reference.py --model panda|go2 --bin <godot qpos file> --export <save_mjcf xml> --source <model xml>
-Prints one JSON line with the max joint errors against two references:
+usage: reference.py --model panda|go2 --bin <godot qpos file> --source <model xml> [--export <save_mjcf xml>]
+                    [--mode replay|compose|controller]
+Prints one JSON line with the max joint errors against
   source: the Menagerie MJCF (Z-up) with the world settings, free-joint poses rotated into Y-up;
-  export: the world compiled by godot_mujoco and written with MujocoWorld.save_mjcf().
+  export: the world compiled by godot_mujoco and written with MujocoWorld.save_mjcf() (replay mode).
+Modes: replay (compare.gd), compose (compose.gd: panda_nohand + hand composed in Godot vs panda.xml),
+controller (controller.gd: a per-substep PD controller, run here through mjcb_control).
 """
 import argparse, json, math, sys
 import numpy as np
@@ -54,7 +57,16 @@ def control(model, k, q, v, ranges, home_ctrl, home_qpos):
     return u
 
 
-def run(model_name, m, key_qpos, key_ctrl):
+def pd(m, d, home, ranges):
+    """Must match PD._substep in tests/project/tests/controller.gd."""
+    t = d.time
+    for i in range(12):
+        target = home[7 + i] + 0.2 * math.sin(math.tau * 1.0 * t + i)
+        c = 60.0 * (target - d.qpos[7 + i]) - 2.0 * d.qvel[6 + i]
+        d.ctrl[i] = min(max(c, ranges[i][0]), ranges[i][1])
+
+
+def run(model_name, m, key_qpos, key_ctrl, controller=False):
     d = mujoco.MjData(m)
     k = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_KEY, "home")
     if k >= 0:
@@ -67,7 +79,10 @@ def run(model_name, m, key_qpos, key_ctrl):
     home_ctrl = d.ctrl.copy()
     home_qpos = d.qpos.copy()
     rows = [d.qpos.copy()]
-    d.ctrl[:] = control(model_name, 0, d.qpos, d.qvel, ranges, home_ctrl, home_qpos)
+    if controller:
+        mujoco.set_mjcb_control(lambda mm, dd: pd(mm, dd, home_qpos, ranges))
+    else:
+        d.ctrl[:] = control(model_name, 0, d.qpos, d.qvel, ranges, home_ctrl, home_qpos)
     acc = 0.0
     for tick in range(1, TICKS + 1):
         # Same accumulator as MujocoWorldState::physics_tick.
@@ -77,7 +92,10 @@ def run(model_name, m, key_qpos, key_ctrl):
         for _ in range(int(whole)):
             mujoco.mj_step(m, d)
         rows.append(d.qpos.copy())
-        d.ctrl[:] = control(model_name, tick, d.qpos, d.qvel, ranges, home_ctrl, home_qpos)
+        if not controller:
+            d.ctrl[:] = control(model_name, tick, d.qpos, d.qvel, ranges, home_ctrl, home_qpos)
+    if controller:
+        mujoco.set_mjcb_control(None)
     return np.array(rows)
 
 
@@ -118,8 +136,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True)
     ap.add_argument("--bin", required=True)
-    ap.add_argument("--export", required=True)
+    ap.add_argument("--export", default="")
     ap.add_argument("--source", required=True)
+    ap.add_argument("--mode", default="replay", choices=["replay", "compose", "controller"])
     a = ap.parse_args()
 
     src = mujoco.MjModel.from_xml_path(a.source)
@@ -127,8 +146,11 @@ def main():
 
     world_options(src, [0.0, 0.0, -9.8])
     k = mujoco.mj_name2id(src, mujoco.mjtObj.mjOBJ_KEY, "home")
-    ref_src = run(a.model, src, src.key_qpos[k], src.key_ctrl[k])
+    ref_src = run(a.model, src, src.key_qpos[k], src.key_ctrl[k], controller=(a.mode == "controller"))
     e_src = errors(src, godot, ref_src, rotate_free=True)
+    if a.mode != "replay":
+        print(json.dumps({"model": a.model, "mode": a.mode, "nq": src.nq, "ticks": TICKS, "source": e_src}))
+        return
 
     exp = mujoco.MjModel.from_xml_path(a.export)
     # The exported world has no keyframe (instances own theirs, SPEC §6.2): start it from the

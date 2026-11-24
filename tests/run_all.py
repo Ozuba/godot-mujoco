@@ -95,6 +95,7 @@ def main():
     r = run_test("pendulum")
     add("Pendulum period (< 0.5%)", r, "T=%.6f s, analytic %.6f s, error %.4f%%" % (r.get("period", 0), r.get("analytic", 0), 100 * r.get("rel_error", 1)) if "period" in r else "")
 
+    exports = []
     for model, src in (("panda", "franka_emika_panda"), ("go2", "unitree_go2")):
         bin_path = os.path.join(work, model + ".bin")
         xml = os.path.join(work, model, "world.xml")
@@ -112,6 +113,7 @@ def main():
                 if model == "go2":
                     m += ", base %.2e m / %.2e rad" % (s["free_pos_max_err"], s["free_rot_max_err"])
                 m += "; vs save_mjcf export: joints %.2e rad" % e["joint_max_err"]
+                exports.append((model, e))
             except Exception as ex:  # noqa: BLE001
                 r, m = {"passed": False, "error": "reference failed: %s\n%s" % (ex, p.stderr[-2000:])}, ""
         else:
@@ -144,6 +146,46 @@ def main():
     r = run_test("time_scale")
     add("time_scale 0.5 over 60 s", r, "sim %.13f s vs %.1f s, final error %.1e s, max %.2e s (< dt), substep mismatches %s" % (
         r.get("sim_time", 0), r.get("expected", 0), r.get("final_error", 0), r.get("max_error", 0), r.get("substep_count_mismatches")) if "sim_time" in r else "")
+
+    # ---- M2 -----------------------------------------------------------------------------
+    def reference(mode, model, bin_path, source):
+        p = subprocess.run([PY, "-I", os.path.join(ROOT, "tests", "reference.py"), "--mode", mode, "--model", model,
+                            "--bin", bin_path, "--source", os.path.join(ROOT, "thirdparty", "menagerie", source)],
+                           capture_output=True, text=True)
+        try:
+            return json.loads(p.stdout.strip().splitlines()[-1])["source"], ""
+        except Exception as ex:  # noqa: BLE001
+            return None, "reference failed: %s\n%s" % (ex, p.stderr[-2000:])
+
+    bin_path = os.path.join(work, "compose.bin")
+    r = run_test("compose", ["--bin=" + bin_path])
+    m = ""
+    if r.get("passed"):
+        e, err = reference("compose", "panda", bin_path, "franka_emika_panda/panda.xml")
+        r = {"passed": bool(e) and e["joint_max_err"] < 1e-6} if e else {"passed": False, "error": err}
+        m = "panda_nohand + hand composed in Godot vs panda.xml: joints %.2e rad" % e["joint_max_err"] if e else ""
+    add("M2 composition vs hand-merged MJCF", r, m)
+
+    r = {"passed": bool(exports) and all(e["joint_max_err"] < 1e-6 and e["free_pos_max_err"] < 1e-6 for _, e in exports)}
+    add("M2 save_mjcf reloads and reproduces", r, ", ".join("%s %.2e rad" % (n, e["joint_max_err"]) for n, e in exports))
+
+    bin_path = os.path.join(work, "controller.bin")
+    r = run_test("controller", ["--bin=" + bin_path])
+    m = ""
+    if r.get("passed"):
+        calls, rate = r.get("controller_calls"), r.get("rate_hz", 0)
+        e, err = reference("controller", "go2", bin_path, "unitree_go2/scene.xml")
+        r = {"passed": bool(e) and max(e["joint_max_err"], e["free_rot_max_err"], e["free_pos_max_err"]) < 1e-6} if e else {"passed": False, "error": err}
+        m = "%s calls at %.1f Hz; vs mjcb_control in MuJoCo: joints %.2e rad, base %.2e m" % (calls, rate, e["joint_max_err"], e["free_pos_max_err"]) if e else ""
+    add("M2 _substep PD controller at 500 Hz", r, m)
+
+    r = run_test("state")
+    add("M2 save_state / load_state replay", r, "%s ticks replayed, bit identical %s, max diff %s, other world rejected %s" % (
+        r.get("ticks_replayed"), r.get("bit_identical"), r.get("max_diff"), r.get("other_world_rejected")) if "bit_identical" in r else "")
+
+    r = run_test("m2_api")
+    add("M2 runtime override, code models, settings", r, "override: 0 recompiles, effect %s; code model == XML (diff %s); manual step %s s; space gravity %s; pause; contacts %s" % (
+        r.get("runtime_override_takes_effect"), r.get("code_model_matches_xml"), r.get("manual_step"), r.get("space_gravity_followed"), r.get("contact_signal")) if "manual_step" in r else "")
 
     out = os.path.join(work, "editor.json")
     code, log = godot(["--headless", "-e", "--path", PROJECT, "--audio-driver", "Dummy", "--", "--editor-test=" + out], timeout=120)
