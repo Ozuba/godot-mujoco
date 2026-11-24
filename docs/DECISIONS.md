@@ -151,3 +151,19 @@ The importer saves a compressed binary `MujocoModel` (`.res`). The resource hold
 The text is written after compiling the model against its file set, because `mj_saveXMLString` only writes compiled specs.
 For URDF, that means the MJCF is MuJoCo's compiled interpretation (fused static bodies and so on), which
 is what simulating the URDF in MuJoCo gives anyway.
+
+## Tests and packaging (stage 4)
+
+### D20. Fresh projects need two import passes
+On a project's first `--import`, Godot only discovers the GDExtension during that scan, so the extension's
+importers aren't registered yet, and `.mjcf`/`.urdf` files aren't imported. A second pass imports them.
+The test runner always imports twice; the README says so. In the editor, this shows up as models needing a
+restart (or "Reimport") the first time the addon is added to a project.
+
+### D21. Export test (§13)
+The test exports the demo with `--export-pack`, which needs no export templates. It runs the `.pck` with
+the Godot binary copied next to it, in a directory that holds only the `.pck`, the binary and the two
+shared libraries. `--export-pack` doesn't copy GDExtension libraries; a full export with templates does,
+using the `[dependencies]` section of `godot_mujoco.gdextension` for `libmujoco`. The extension finds
+`libmujoco` through its `$ORIGIN` RPATH. The test also lists the `.pck` and checks it holds no `.mjcf`,
+`.xml`, `.urdf`, `.dae`, `.obj` or `.stl` files.
