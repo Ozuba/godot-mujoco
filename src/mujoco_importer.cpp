@@ -309,6 +309,12 @@ Error import_model_file(const String &p_source, SourceKind p_kind, const Diction
 		return ERR_PARSE_ERROR;
 	}
 
+	if (p_kind == SourceKind::URDF) {
+		// MuJoCo's URDF reader fuses static links into their parents, which removes their names
+		// (e.g. tool0, camera_link). Kept unless the import option asks for MuJoCo's default (SPEC §5.1).
+		spec->compiler.fusestatic = (bool)p_options.get("fuse_static", false);
+		ctx.info(vformat("fuse_static %s", spec->compiler.fusestatic ? "on" : "off"));
+	}
 	String meshdir = String::utf8(mjs_getString(spec->compiler.meshdir));
 	String texturedir = String::utf8(mjs_getString(spec->compiler.texturedir));
 	bool strip = spec->strippath;
@@ -531,6 +537,9 @@ TypedArray<Dictionary> MujocoImportPluginBase::_get_import_options(const String 
 	add("concave_collision", 0, PROPERTY_HINT_ENUM, "Hull,Decompose");
 	add("default_up_axis", 0, PROPERTY_HINT_ENUM, "Z,Y");
 	add("visual_meshes", true, PROPERTY_HINT_NONE, "");
+	if (kind() == SourceKind::URDF) {
+		add("fuse_static", false, PROPERTY_HINT_NONE, "");
+	}
 	return opts;
 }
 

@@ -118,6 +118,7 @@ affect physics. With `visual_meshes` off, URDF visuals are discarded, as MuJoCo 
 groups are untouched.
 
 ### D16. Godot-side visuals on fused static bodies (§5.1.1)
+Since spec revision 5, the URDF import option `fuse_static` is off by default, so this only applies when it's turned on.
 MuJoCo's URDF reader turns on `fusestatic`, so bodies without joints (e.g. links behind fixed joints, or
 the root link) are merged into their parent when the model is compiled. A visual recorded on such a body
 is attached to its nearest ancestor that has a joint, or to `world`, with the static poses composed.
