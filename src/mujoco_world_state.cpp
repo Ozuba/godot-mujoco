@@ -719,7 +719,6 @@ void MujocoWorldState::_prepare_compile() {
 	settings.write_options(root->option);
 	vec_to_mj(settings.gravity, root->option.gravity);
 	root->strippath = 0;
-	mjsBody *root_world = mjs_findBody(root, "world");
 
 	String errors;
 	HashMap<String, bool> used_prefixes;

@@ -29,14 +29,19 @@ Requirements: CMake ≥ 3.17, a C++17 compiler, git, curl. Python 3 with numpy i
 reference comparison test.
 
 ```sh
-thirdparty/fetch.sh                              # godot-cpp, MuJoCo and the test models, at pinned versions
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target godot_mujoco -j8    # -> addons/godot_mujoco/bin/
+thirdparty/fetch.sh     # godot-cpp, MuJoCo and the test models, at pinned versions
+tools/build.sh          # both libraries -> addons/godot_mujoco/bin/ (or: tools/build.sh debug|release)
 ```
 
-The build writes `libgodot_mujoco.linux.template_debug.x86_64.so`, and copies `libmujoco.so.4.0.1` and
-MuJoCo's licence next to it. `addons/godot_mujoco/` is the addon as users install it: copy or link it
-into a project's `addons/` folder. The importers register themselves; there is no plugin to enable.
+The build writes `libgodot_mujoco.linux.template_debug.x86_64.so` (editor, debug exports; `build/`) and
+`libgodot_mujoco.linux.template_release.x86_64.so` (release exports; `build-release/`), and copies
+`libmujoco.so.4.0.1` and MuJoCo's licence next to them. Release exports need the release library.
+`addons/godot_mujoco/` is the addon as users install it: copy or link it into a project's `addons/`
+folder. The importers register themselves; there is no plugin to enable.
+
+**Continuous integration:** `tools/ci.sh` fetches, builds both libraries, sets up the reference venv and
+runs the suite (downloading the pinned Godot binary when `GODOT` isn't set, and using `xvfb-run` for the
+render check without a display). `.github/workflows/ci.yml` runs it on every push.
 
 ## Run the tests
 

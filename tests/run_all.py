@@ -84,6 +84,10 @@ def main():
     rows = []  # (name, passed, measured)
 
     def add(name, r, measured):
+        if r.get("skip"):
+            rows.append((name, None, measured))
+            print("  %-38s SKIP" % name, flush=True)
+            return
         rows.append((name, bool(r.get("passed")), measured if r.get("passed") or "error" not in r else r["error"].splitlines()[0]))
         print("  %-38s %s" % (name, "PASS" if r.get("passed") else "FAIL"), flush=True)
         if not r.get("passed") and "error" in r:
@@ -291,13 +295,42 @@ def main():
         os.link(GODOT, exe)
     except OSError:
         shutil.copy(GODOT, exe)
-    p = subprocess.run([exe, "--headless", "--main-pack", "demo.pck", "--fixed-fps", "60", "--audio-driver", "Dummy", "--",
-                        "--smoke=" + os.path.join(run_dir, "smoke.json")], cwd=run_dir, capture_output=True, text=True, timeout=300)
-    r = result_line(p.stdout + p.stderr) or {"passed": False, "error": "no result (exit %d)" % p.returncode}
+    def run_pck():
+        p = subprocess.run([exe, "--headless", "--main-pack", "demo.pck", "--fixed-fps", "60", "--audio-driver", "Dummy", "--",
+                            "--smoke=" + os.path.join(run_dir, "smoke.json")], cwd=run_dir, capture_output=True, text=True, timeout=300)
+        if p.returncode < 0:
+            CRASHES.append("exported demo: signal %d" % -p.returncode)
+        return result_line(p.stdout + p.stderr) or {"passed": False, "error": "no result (exit %d)" % p.returncode}
+    r = run_pck()
     r["passed"] = r.get("passed") and not sources and r.get("source_files_present") is False
     add("Exported .pck runs without sources", r, "pck %.1f MB, %d files, %d source files in pck; panda/go2/collada qpos finite, go2 standing at %.3f m" % (
         os.path.getsize(pck) / 1e6, len(names), len(sources), r.get("go2_base_height", 0)) if "go2_base_height" in r else "")
+
+    # The release library: release exports load it. The editor binary only loads debug libraries,
+    # so the release build goes in under the debug name and runs the same exported demo.
+    release_lib = os.path.join(BIN, "libgodot_mujoco.linux.template_release.x86_64.so")
+    if os.path.exists(release_lib):
+        shutil.copy(release_lib, os.path.join(run_dir, "libgodot_mujoco.linux.template_debug.x86_64.so"))
+        r = run_pck()
+        add("Release library runs the exported demo", r, "template_release build: panda/go2/collada qpos finite, go2 standing at %.3f m" % (
+            r.get("go2_base_height", 0)) if "go2_base_height" in r else "")
+    else:
+        add("Release library runs the exported demo", {"passed": False, "error": "not built"}, "tools/build.sh release first")
     os.remove(exe)
+
+    # A real release export, when Godot's export templates are installed.
+    templates = os.path.expanduser("~/.local/share/godot/export_templates/4.7.1.stable/linux_release.x86_64")
+    if os.path.exists(templates):
+        rel = os.path.join(work, "release")
+        os.makedirs(rel)
+        rexe = os.path.join(rel, "demo.x86_64")
+        godot(["--headless", "--path", DEMO, "--export-release", "Linux", rexe], timeout=600)
+        p = subprocess.run([rexe, "--headless", "--fixed-fps", "60", "--audio-driver", "Dummy", "--", "--smoke=" + os.path.join(rel, "smoke.json")],
+                           cwd=rel, capture_output=True, text=True, timeout=300)
+        r = result_line(p.stdout + p.stderr) or {"passed": False, "error": "no result (exit %d)" % p.returncode}
+        add("Release export (official template) runs", r, "go2 standing at %.3f m" % r.get("go2_base_height", 0) if "go2_base_height" in r else "")
+    else:
+        add("Release export (official template) runs", {"skip": True}, "export templates not installed")
 
     print()
     w = max(len(n) for n, _, _ in rows)

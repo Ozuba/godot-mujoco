@@ -1,0 +1,26 @@
+name: CI
+on:
+  push:
+  pull_request:
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: System packages
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build xvfb libgl1 libvulkan1 mesa-vulkan-drivers unzip
+      - name: Cache third-party and build trees
+        uses: actions/cache@v4
+        with:
+          path: |
+            thirdparty/godot-cpp
+            thirdparty/mujoco
+            thirdparty/menagerie
+            thirdparty/models
+            build
+            build-release
+            .ci
+          key: deps-${{ hashFiles('thirdparty/fetch.sh', 'CMakeLists.txt') }}
+      - name: Build and test
+        run: tools/ci.sh

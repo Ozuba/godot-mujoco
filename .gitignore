@@ -4,6 +4,8 @@
 !/thirdparty/README.md
 # Build trees and binaries
 /build/
+/build-release/
+/.ci/
 /addons/godot_mujoco/bin/*.so*
 /addons/godot_mujoco/bin/LICENSE*
 /addons/godot_mujoco/bin/NOTICE*

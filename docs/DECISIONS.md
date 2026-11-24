@@ -568,3 +568,14 @@ spatial tendon, against the same models in standalone MuJoCo 4.0.1.
   says so. `<composite>` is gone in 4.0 (cables are 1D flexcomps), and no engine plugins are shipped.
 - **Not yet supported:** flexes and tendons have no visuals (nothing draws them), Godot physics doesn't see flexes
   (no proxies), and debug draw doesn't draw them. Mirrors are geoms, so moving Godot bodies do push flexes in MuJoCo.
+
+### D51. Release library and CI
+- **Both libraries are built** (`tools/build.sh`): `template_debug` in `build/` and `template_release` in
+  `build-release/` (godot-cpp is compiled per target). Before this, release exports had no library to load.
+- **The export test runs the release library too:** Godot's editor binary only loads debug libraries, so the
+  release build is put in under the debug name next to the exported pack and runs the same demo check. A real
+  `--export-release` with the official template runs when the templates are installed, and is skipped otherwise.
+- **CI:** `tools/ci.sh` does the whole clean run (fetch, both builds, venv, suite; the pinned Godot binary is
+  downloaded when `GODOT` isn't set; `xvfb-run` provides a display for the render check).
+  `.github/workflows/ci.yml` (Ubuntu 24.04) calls it and caches the third-party and build trees. The script was run
+  locally end to end; the workflow itself hasn't run, since the repository has no remote yet.
