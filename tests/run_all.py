@@ -17,7 +17,11 @@ BIN = os.path.join(ROOT, "addons", "godot_mujoco", "bin")
 
 
 def godot(args, cwd=None, timeout=300, env=None):
-    p = subprocess.run([GODOT] + args, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
+    try:
+        p = subprocess.run([GODOT] + args, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
+    except subprocess.TimeoutExpired as e:
+        out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        return -1, out + "\n(timed out after %d s)" % timeout
     return p.returncode, p.stdout + p.stderr
 
 
@@ -142,7 +146,7 @@ def main():
         r.get("sim_time", 0), r.get("expected", 0), r.get("final_error", 0), r.get("max_error", 0), r.get("substep_count_mismatches")) if "sim_time" in r else "")
 
     out = os.path.join(work, "editor.json")
-    code, log = godot(["--headless", "-e", "--path", PROJECT, "--audio-driver", "Dummy", "--", "--editor-test=" + out])
+    code, log = godot(["--headless", "-e", "--path", PROJECT, "--audio-driver", "Dummy", "--", "--editor-test=" + out], timeout=120)
     r = result_line(log) or {"passed": False, "error": "no result (exit %d)" % code}
     add("Editor behaviour (§9.3)", r, "compiles (%s visual nodes), %s ticks, write ignored %s, %s recompile for 20 edits, %s for a move, %s nodes saved" % (
         r.get("visual_nodes"), r.get("ticks"), r.get("write_ignored"), r.get("recompiles_for_20_edits"), r.get("recompiles_for_move"), r.get("saved_node_count")) if "ticks" in r else "")

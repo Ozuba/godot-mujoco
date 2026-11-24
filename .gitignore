@@ -12,9 +12,7 @@
 # Godot caches
 .godot/
 *.import.tmp
-/demo/addons/godot_mujoco
 /demo/models/menagerie/
-/tests/project/addons/godot_mujoco
 /tests/project/models/menagerie/
 /tests/out/
 /export/
