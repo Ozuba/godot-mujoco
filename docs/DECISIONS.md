@@ -545,3 +545,12 @@ Godot `AnimatableBody3D` turnstile sweeps 15 MuJoCo crates around a Godot pen; c
   editor shows and compiles them and they can be rearranged or edited; the crates are an imported model
   (`demo/models/crates/crates.mjcf`). The pedestal and bin positions are the measured ones relative to the Panda;
   the script only drives the robots, spawns boxes and balls, and handles input.
+
+### D49. Editor icons
+`godot_mujoco.gdextension` maps classes to SVG icons in `addons/godot_mujoco/icons/` (`[icons]`), in Godot's
+editor palette (3D nodes red `#fc7f7f`, others grey `#e0e0e0`, so the light theme recolours them): `MujocoWorld`
+(globe), `MujocoModel3D` (robot arm), `MujocoAttachment3D` (mount ring), `MujocoController` (step response),
+`MujocoModel` (grey arm, resources), `MujocoHandle` (target with pointer; the handle classes inherit it) and
+`MujocoSpecElement` (page with joint; inherited by the spec element classes). Their `.import` files set
+`editor/scale_with_editor_scale` and `editor/convert_colors_with_editor_theme`. The editor test checks the scene
+dock shows them instead of the stock Node/Node3D icons.

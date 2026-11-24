@@ -98,6 +98,25 @@ func _run() -> void:
 	arm.position = Vector3.ZERO
 	await _wait(0.6)
 
+	# Custom class icons (.gdextension [icons]): the scene dock doesn't show the stock Node icons.
+	var theme := EditorInterface.get_editor_theme()
+	var icons := {}
+	var tstack: Array[Node] = [EditorInterface.get_base_control()]
+	while not tstack.is_empty():
+		var n: Node = tstack.pop_back()
+		if n is Tree and n.get_root() and n.get_root().get_text(0) == root.name:
+			var it: TreeItem = n.get_root()
+			while it:
+				if it.get_text(0) in ["MujocoWorld", "Arm", "Hand"] and it.get_icon(0):
+					icons[it.get_text(0)] = it.get_icon(0)
+				it = it.get_next_in_tree()
+		for c in n.get_children(true):
+			tstack.append(c)
+	var custom := func(name: String, stock: String) -> bool:
+		return icons.has(name) and icons[name].get_image().get_data() != theme.get_icon(stock, "EditorIcons").get_image().get_data()
+	r["custom_icons"] = {"world": custom.call("MujocoWorld", "Node"), "model": custom.call("Arm", "Node3D"), "attachment": custom.call("Hand", "Node3D")}
+	ok = ok and r["custom_icons"].values().all(func(v): return v)
+
 	# The inspector shows the model's body tree and its buttons (SPEC 9.1).
 	EditorInterface.inspect_object(arm)
 	await _wait(0.5)
