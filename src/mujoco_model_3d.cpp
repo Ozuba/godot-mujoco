@@ -103,6 +103,15 @@ void MujocoModel3D::set_initial_controls(const Dictionary &p_controls) {
 	}
 }
 
+void MujocoModel3D::set_interaction_radius(double p_radius) {
+	double r = MAX(0.0, p_radius);
+	bool changes_spares = (interaction_radius > 0) != (r > 0);
+	interaction_radius = r;
+	if (changes_spares && world_state) {
+		world_state->mark_dirty("interaction_radius of " + String(get_name())); // adoption spares
+	}
+}
+
 void MujocoModel3D::set_visuals(int p_visuals) {
 	visuals = p_visuals;
 	_on_model_changed();
@@ -699,6 +708,8 @@ void MujocoModel3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_overrides"), &MujocoModel3D::get_overrides);
 	ClassDB::bind_method(D_METHOD("set_visuals", "visuals"), &MujocoModel3D::set_visuals);
 	ClassDB::bind_method(D_METHOD("get_visuals"), &MujocoModel3D::get_visuals);
+	ClassDB::bind_method(D_METHOD("set_interaction_radius", "radius"), &MujocoModel3D::set_interaction_radius);
+	ClassDB::bind_method(D_METHOD("get_interaction_radius"), &MujocoModel3D::get_interaction_radius);
 	ClassDB::bind_method(D_METHOD("set_visual_groups", "groups"), &MujocoModel3D::set_visual_groups);
 	ClassDB::bind_method(D_METHOD("get_visual_groups"), &MujocoModel3D::get_visual_groups);
 
@@ -726,6 +737,7 @@ void MujocoModel3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "initial_controls"), "set_initial_controls", "get_initial_controls");
 	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "overrides"), "set_overrides", "get_overrides");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "visuals", PROPERTY_HINT_ENUM, "Nodes,Server,None"), "set_visuals", "get_visuals");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "interaction_radius", PROPERTY_HINT_RANGE, "0,5,0.01,or_greater,suffix:m"), "set_interaction_radius", "get_interaction_radius");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "visual_groups", PROPERTY_HINT_FLAGS, "Group 0,Group 1,Group 2,Group 3,Group 4,Group 5"), "set_visual_groups", "get_visual_groups");
 
 	BIND_ENUM_CONSTANT(UP_AXIS_Z);

@@ -391,3 +391,44 @@ Measured: 10 spawned bodies in one frame cost a 1.1 ms frame, with 0 recompiles.
   at runtime was therefore ignored by collision detection. That affected the pool and also M2's runtime geom overrides
   and `MujocoGeom.collision_layer`. `refresh_body_collision()` now recomputes them: leaves get their geom's box, inner
   nodes the conservative union.
+
+## M5 (adoption)
+
+### D38. Adoption (§7.4, §7.5)
+- **Spares:** free bodies with one primitive geom each (default 8 boxes, 4 spheres, 4 capsules, 4 cylinders),
+  parked at y = -20000 with collisions off and `gravcomp = 1`. They are only compiled into worlds where some instance
+  has `interaction_radius > 0`, because each adds 6 dofs to every step. Changing a radius between zero and non-zero
+  recompiles.
+- **Volumes:** each tick, one sphere `intersect_shape` per collision-bearing body of such instances, through the World3D's
+  direct space state (valid in the physics frame, also with the separate thread). The sphere radius is that body's
+  geom bounds plus `interaction_radius`. Proxies answer as `MujocoBody` handles and are ignored; only `RigidBody3D`s on
+  `adoptable_layers` are candidates.
+- **Mass properties:** taken from Godot's `PhysicsDirectBodyState3D`, not from the approximating shape:
+  - mass is `1 / inverse_mass`;
+  - the world inertia tensor is inverted from Godot's inverse tensor, rotated into the body frame, symmetrized and
+    eigen-decomposed (`mju_eig3`) into MuJoCo's principal moments and `body_iquat`;
+  - the center of mass comes from `get_center_of_mass()`;
+  - the inverse weights are set directly, without `mj_setConst`, to keep adoption cheap.
+
+  Velocity: Godot's linear velocity is the center of mass's, MuJoCo's free joint uses the body origin's, so
+  v_origin = v_com − ω × r_com. The angular velocity goes into the body frame.
+- **Momentum:** Godot → MuJoCo is exact (measured relative error 0). MuJoCo → Godot is limited by Godot storing
+  velocities in single precision: measured 2e-8 relative, against the spec's 1e-9, which a standard (single-precision)
+  Godot build can't meet. The check compares MuJoCo's momentum with the momentum of the values Godot actually stores.
+- **Hand over:** the Godot body is frozen kinematic and driven each tick through `PhysicsServer3D`, also setting the node
+  transform so they agree. Its mirror is released. Mirrors and new compiles skip adopted bodies.
+- **Release:** after `release_ticks` (default 30) ticks outside every volume with the center of mass slower than
+  `release_speed` (default 0.05 m/s; angular speed under 10× that). The body is unfrozen with MuJoCo's pose and
+  velocities, the spare parked, and the body mirrored again.
+- **Primitive fit (`"approximate"`):** a single primitive maps exactly. Otherwise the candidates are fitted to the shapes'
+  bounds in the body frame, and the one whose volume is closest to the shapes' summed volume wins (convex shapes count
+  half their box). Computing the true hull volume is left for later.
+- **`"exact"`:** slots are keyed by shape resource and local transform. They are requested once (repeat requests while
+  compiling are ignored), compiled into every later world, and reused by any body with identical shapes. The test tool
+  recompiled once; adopting it again, and adopting another tool with the same shapes, recompiled nothing.
+- **Recompiles:** adopted bodies are carried into the new model with their full spare configuration and state.
+- **Not yet:** adoption assignments aren't part of `save_state()`, because Godot node references don't serialize into a
+  byte array.
+- **Test lesson:** a body adopted next to static geometry that's still compiling in the background falls through where
+  that geometry will be. Level geometry normally exists first. The grasp test waits for the pedestal's recompile before
+  placing the box.

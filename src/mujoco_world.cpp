@@ -93,6 +93,32 @@ SETTER(share_layers, int64_t, share_layers, true)
 SETTER(share_radius, double, share_radius, true)
 SETTER(proxies, bool, proxies, true)
 SETTER(mirror_layers, int64_t, mirror_layers, true)
+SETTER(adoptable_layers, int64_t, adoptable_layers, false)
+SETTER(adoption_pool, const Dictionary &, adoption_pool, true)
+SETTER(release_speed, double, release_speed, false)
+SETTER(release_ticks, int64_t, release_ticks, false)
+
+bool MujocoWorld::adopt(Node *p_body) {
+	MujocoWorldState *s = _state();
+	ERR_FAIL_NULL_V(s, false);
+	return s->ensure_compiled(true) && s->adopt(p_body, true);
+}
+
+void MujocoWorld::release(Node *p_body) {
+	if (MujocoWorldState *s = _state()) {
+		s->release(p_body);
+	}
+}
+
+Array MujocoWorld::get_adopted_bodies() const {
+	MujocoWorldState *s = _state();
+	return s ? s->get_adopted_bodies() : Array();
+}
+
+Dictionary MujocoWorld::get_last_handover() const {
+	MujocoWorldState *s = _state();
+	return s ? s->last_handover : Dictionary();
+}
 SETTER(mirror_pool, const Dictionary &, mirror_pool, true)
 SETTER(background_recompile, bool, background_recompile, false)
 
@@ -189,6 +215,14 @@ void MujocoWorld::_bind_methods() {
 	BIND_PROP(share_radius, FLOAT, PROPERTY_HINT_RANGE, "0,1000,0.01,or_greater,suffix:m")
 	BIND_PROP(proxies, BOOL, PROPERTY_HINT_NONE, "")
 	BIND_PROP(mirror_layers, INT, PROPERTY_HINT_LAYERS_3D_PHYSICS, "")
+	BIND_PROP(adoptable_layers, INT, PROPERTY_HINT_LAYERS_3D_PHYSICS, "")
+	BIND_PROP(adoption_pool, DICTIONARY, PROPERTY_HINT_NONE, "")
+	BIND_PROP(release_speed, FLOAT, PROPERTY_HINT_RANGE, "0,10,0.001,or_greater,suffix:m/s")
+	BIND_PROP(release_ticks, INT, PROPERTY_HINT_RANGE, "1,600,1,or_greater")
+	ClassDB::bind_method(D_METHOD("adopt", "body"), &MujocoWorld::adopt);
+	ClassDB::bind_method(D_METHOD("release", "body"), &MujocoWorld::release);
+	ClassDB::bind_method(D_METHOD("get_adopted_bodies"), &MujocoWorld::get_adopted_bodies);
+	ClassDB::bind_method(D_METHOD("get_last_handover"), &MujocoWorld::get_last_handover);
 	BIND_PROP(mirror_pool, DICTIONARY, PROPERTY_HINT_NONE, "")
 	BIND_PROP(background_recompile, BOOL, PROPERTY_HINT_NONE, "")
 	ClassDB::bind_method(D_METHOD("get_contact_pairs"), &MujocoWorld::get_contact_pairs);
@@ -206,6 +240,8 @@ void MujocoWorld::_bind_methods() {
 	ADD_SIGNAL(MethodInfo("compiled"));
 	ADD_SIGNAL(MethodInfo("compile_failed", PropertyInfo(Variant::STRING, "message")));
 	ADD_SIGNAL(MethodInfo("stepped", PropertyInfo(Variant::FLOAT, "sim_time")));
+	ADD_SIGNAL(MethodInfo("body_adopted", PropertyInfo(Variant::OBJECT, "body", PROPERTY_HINT_RESOURCE_TYPE, "RigidBody3D")));
+	ADD_SIGNAL(MethodInfo("body_released", PropertyInfo(Variant::OBJECT, "body", PROPERTY_HINT_RESOURCE_TYPE, "RigidBody3D")));
 
 	BIND_ENUM_CONSTANT(INTEGRATOR_EULER);
 	BIND_ENUM_CONSTANT(INTEGRATOR_RK4);

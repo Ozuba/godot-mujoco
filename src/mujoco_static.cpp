@@ -2,6 +2,8 @@
 
 #include "mj_util.h"
 
+#include <algorithm>
+
 #include <godot_cpp/classes/animatable_body3d.hpp>
 #include <godot_cpp/classes/box_shape3d.hpp>
 #include <godot_cpp/classes/capsule_shape3d.hpp>
@@ -234,6 +236,17 @@ static void add_shape(ShapeContext &ctx, const Ref<Shape3D> &shape, const Transf
 	}
 }
 
+void add_godot_shapes(mjSpec *p_spec, mjsBody *p_body, const std::vector<ShapeDesc> &p_shapes, const String &p_prefix, PackedStringArray &r_warnings) {
+	GodotShareResult r;
+	ShapeContext ctx{ p_spec, p_body, 0, 0, 1.0, ObjectID(), false, &r };
+	for (size_t i = 0; i < p_shapes.size(); i++) {
+		if (p_shapes[i].shape.is_valid()) {
+			add_shape(ctx, p_shapes[i].shape, p_shapes[i].local, vformat("%s/%d", p_prefix, (int64_t)i), vformat("shape %d of an exact adoption slot", (int64_t)i));
+		}
+	}
+	r_warnings.append_array(r.warnings);
+}
+
 void share_godot_bodies(mjSpec *p_spec, Node *p_root, uint64_t p_world_id, const GodotShareSettings &p_settings, GodotShareResult &r) {
 	if (!p_root) {
 		return;
@@ -262,6 +275,9 @@ void share_godot_bodies(mjSpec *p_spec, Node *p_root, uint64_t p_world_id, const
 		}
 		if (role == GodotRole::MIRROR && !(layer & p_settings.mirror_layers)) {
 			continue;
+		}
+		if (role == GodotRole::MIRROR && std::find(p_settings.skip.begin(), p_settings.skip.end(), ObjectID(co->get_instance_id())) != p_settings.skip.end()) {
+			continue; // adopted: simulated by MuJoCo (SPEC §7.5)
 		}
 		StaticWatch watch;
 		watch.body = ObjectID(co->get_instance_id());

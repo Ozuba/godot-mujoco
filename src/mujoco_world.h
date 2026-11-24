@@ -87,6 +87,18 @@ public:
 	Dictionary get_mirror_pool() const { return values.mirror_pool; }
 	void set_background_recompile(bool p_v);
 	bool get_background_recompile() const { return values.background_recompile; }
+	void set_adoptable_layers(int64_t p_v);
+	int64_t get_adoptable_layers() const { return values.adoptable_layers; }
+	void set_adoption_pool(const Dictionary &p_v);
+	Dictionary get_adoption_pool() const { return values.adoption_pool; }
+	void set_release_speed(double p_v);
+	double get_release_speed() const { return values.release_speed; }
+	void set_release_ticks(int64_t p_v);
+	int64_t get_release_ticks() const { return values.release_ticks; }
+	bool adopt(Node *p_body);
+	void release(Node *p_body);
+	Array get_adopted_bodies() const;
+	Dictionary get_last_handover() const;
 	void set_mirror_layers(int64_t p_v);
 	int64_t get_mirror_layers() const { return values.mirror_layers; }
 	Array get_contact_pairs() const;

@@ -230,6 +230,15 @@ def main():
     add("M5 mirror pool: spawn/free without recompile", r, "5 spawned mirrors from the pool, 0 recompiles; spawned door pushes box %.2f m; freed spares return; exhausted pool recompiles once" % (
         r.get("spawned_door_pushes", 0)) if "spawned_door_pushes" in r else "")
 
+    # ---- M5 adoption ----------------------------------------------------------------------
+    jolt = '3d/physics_engine="Jolt Physics"\n'
+    r = run_test("adopt_grasp", override="[physics]\n" + jolt)
+    add("M5 arm grasps and lifts a Jolt box (adopted)", r, "lifted %.2f m while adopted; released to Godot, rests at y=%.4f; momentum error Godot->MuJoCo %.1e, MuJoCo->Godot %.1e (float32 storage); %s recompiles" % (
+        r.get("lifted", 0), r.get("rests_on_godot_floor", 0), r.get("momentum_godot_to_mujoco", 1), r.get("momentum_mujoco_to_godot", 1), r.get("no_recompiles")) if "lifted" in r else "")
+    r = run_test("adopt_exact", override="[physics]\n" + jolt)
+    add("M5 exact tool recompiles once, never again", r, "recompiles: first adoption %s, again %s, identical tool %s; momentum error %.1e" % (
+        r.get("first_adoption_recompiles_once"), r.get("second_adoption_no_recompile"), r.get("identical_shapes_reuse_slot"), r.get("momentum_exact_slot", 1)) if "first_adoption_recompiles_once" in r else "")
+
     out = os.path.join(work, "editor.json")
     code, log = godot(["--headless", "-e", "--path", PROJECT, "--audio-driver", "Dummy", "--", "--editor-test=" + out], timeout=120)
     r = result_line(log) or {"passed": False, "error": "no result (exit %d)" % code}

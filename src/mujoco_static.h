@@ -5,6 +5,7 @@
 #include <mujoco/mujoco.h>
 
 #include <godot_cpp/classes/node.hpp>
+#include <godot_cpp/classes/shape3d.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
 
@@ -50,6 +51,7 @@ struct GodotShareSettings {
 	double share_radius = 0.0;
 	std::vector<Vector3> centers; // MuJoCo instances, for share_radius
 	uint32_t mirror_layers = 1;
+	std::vector<ObjectID> skip; // adopted bodies: simulated by MuJoCo, not mirrored
 };
 
 // Adds the shared static geometry and mirrors of the World3D p_world_id found under p_scan_root.
@@ -57,6 +59,16 @@ void share_godot_bodies(mjSpec *p_spec, Node *p_scan_root, uint64_t p_world_id, 
 
 // True if a watched body changed since it was compiled (moved, layers, shapes, freed).
 bool static_watch_changed(const StaticWatch &p_watch);
+
+// A Godot shape and its pose relative to its body.
+struct ShapeDesc {
+	Ref<Shape3D> shape;
+	Transform3D local;
+};
+
+// Adds a Godot body's shapes as geoms on p_body (collisions off: layer and mask 0), for exact
+// adoption slots (SPEC §7.5). Geom names are p_prefix/<index>.
+void add_godot_shapes(mjSpec *p_spec, mjsBody *p_body, const std::vector<ShapeDesc> &p_shapes, const String &p_prefix, PackedStringArray &r_warnings);
 
 // Bodies whose appearance or disappearance changes the MuJoCo world (shared or mirrored types).
 bool is_shareable_type(Node *p_node);

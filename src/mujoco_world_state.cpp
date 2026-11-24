@@ -48,6 +48,19 @@ static const char *S_PROXIES = "physics/mujoco/proxies";
 static const char *S_MIRROR_LAYERS = "physics/mujoco/mirror_layers";
 static const char *S_MIRROR_POOL = "physics/mujoco/mirror_pool";
 static const char *S_BACKGROUND = "physics/mujoco/background_recompile";
+static const char *S_ADOPTABLE = "physics/mujoco/adoptable_layers";
+static const char *S_ADOPTION_POOL = "physics/mujoco/adoption_pool";
+static const char *S_RELEASE_SPEED = "physics/mujoco/release_speed";
+static const char *S_RELEASE_TICKS = "physics/mujoco/release_ticks";
+
+static Dictionary default_adoption_pool() {
+	Dictionary d;
+	d["box"] = 8;
+	d["sphere"] = 4;
+	d["capsule"] = 4;
+	d["cylinder"] = 4;
+	return d;
+}
 
 static Dictionary default_mirror_pool() {
 	Dictionary d;
@@ -92,6 +105,10 @@ void WorldSettings::register_project_settings() {
 	add_setting(S_MIRROR_LAYERS, 1, Variant::INT, PROPERTY_HINT_LAYERS_3D_PHYSICS);
 	add_setting(S_MIRROR_POOL, default_mirror_pool(), Variant::DICTIONARY);
 	add_setting(S_BACKGROUND, true, Variant::BOOL);
+	add_setting(S_ADOPTABLE, 1, Variant::INT, PROPERTY_HINT_LAYERS_3D_PHYSICS);
+	add_setting(S_ADOPTION_POOL, default_adoption_pool(), Variant::DICTIONARY);
+	add_setting(S_RELEASE_SPEED, 0.05, Variant::FLOAT, PROPERTY_HINT_RANGE, "0,10,0.001,or_greater,suffix:m/s");
+	add_setting(S_RELEASE_TICKS, 30, Variant::INT, PROPERTY_HINT_RANGE, "1,600,1,or_greater");
 }
 
 WorldSettings WorldSettings::from_project_settings() {
@@ -113,6 +130,10 @@ WorldSettings WorldSettings::from_project_settings() {
 	s.mirror_layers = ps->get_setting(S_MIRROR_LAYERS, 1);
 	s.mirror_pool = ps->get_setting(S_MIRROR_POOL, default_mirror_pool());
 	s.background_recompile = ps->get_setting(S_BACKGROUND, true);
+	s.adoptable_layers = ps->get_setting(S_ADOPTABLE, 1);
+	s.adoption_pool = ps->get_setting(S_ADOPTION_POOL, default_adoption_pool());
+	s.release_speed = ps->get_setting(S_RELEASE_SPEED, 0.05);
+	s.release_ticks = ps->get_setting(S_RELEASE_TICKS, 30);
 	double g = ps->get_setting("physics/3d/default_gravity", 9.8);
 	Vector3 gv = ps->get_setting("physics/3d/default_gravity_vector", Vector3(0, -1, 0));
 	s.gravity = gv * g;
@@ -191,6 +212,9 @@ MujocoWorldState::~MujocoWorldState() {
 	if (PhysicsServer3D *ps = PhysicsServer3D::get_singleton()) {
 		for (KeyValue<String, RID> &kv : proxy_shape_cache) {
 			ps->free_rid(kv.value);
+		}
+		if (query_sphere.is_valid()) {
+			ps->free_rid(query_sphere);
 		}
 	}
 	if (vfs_ready) {
@@ -657,6 +681,7 @@ void MujocoWorldState::_prepare_compile() {
 	std::swap(settings, job.settings);
 	std::swap(static_watched, job.static_watched);
 	std::swap(mirror_slots, job.slots);
+	std::swap(adopt_slots, job.adopt_slots);
 
 	bindings.clear();
 	_resolve_settings();
@@ -818,6 +843,9 @@ void MujocoWorldState::_prepare_compile() {
 		ss.share_layers = (uint32_t)settings.share_layers;
 		ss.share_radius = settings.share_radius;
 		ss.mirror_layers = (uint32_t)settings.mirror_layers;
+		for (const Adopted &a : adopted) {
+			ss.skip.push_back(a.node); // simulated by MuJoCo, not mirrored (SPEC §7.5)
+		}
 		for (const InstanceBinding &b : bindings) {
 			if (b.parent < 0) {
 				ss.centers.push_back(Vector3(b.frame.pos[0], b.frame.pos[1], b.frame.pos[2]));
@@ -856,6 +884,16 @@ void MujocoWorldState::_prepare_compile() {
 	if (!editor && settings.mirror_layers != 0 && !bindings.empty()) {
 		_add_pool_spares(root);
 	}
+	// Spare free bodies for adoption (SPEC §7.5), and exact slots.
+	// Only worlds that can adopt pay for the spares (each is a free body, 6 dofs).
+	adopt_slots.clear();
+	bool can_adopt = !exact_registry.is_empty();
+	for (const InstanceBinding &b : bindings) {
+		can_adopt = can_adopt || (b.node && b.node->get_interaction_radius() > 0);
+	}
+	if (!editor && can_adopt) {
+		_add_adoption_slots(root);
+	}
 
 
 	job.static_geoms = static_geoms;
@@ -869,6 +907,7 @@ void MujocoWorldState::_prepare_compile() {
 	std::swap(settings, job.settings);
 	std::swap(static_watched, job.static_watched);
 	std::swap(mirror_slots, job.slots);
+	std::swap(adopt_slots, job.adopt_slots);
 }
 
 // Copies each instance's model spec, applies its overrides and attaches it to the new root spec.
@@ -1002,6 +1041,8 @@ void MujocoWorldState::_finish_compile() {
 	for (const Mirror &mi : mirrors) {
 		old_mirror_nodes.push_back(mi.node);
 	}
+	std::vector<AdoptCarry> adopt_carry;
+	_capture_adopted(adopt_carry);
 
 	_free_compiled(_use_background()); // freeing a robot's model takes milliseconds: deferred
 	bindings = std::move(job.bindings);
@@ -1011,6 +1052,7 @@ void MujocoWorldState::_finish_compile() {
 	settings = job.settings;
 	static_watched = std::move(job.static_watched);
 	mirror_slots = std::move(job.slots);
+	adopt_slots = std::move(job.adopt_slots);
 	m = job.m;
 	job.m = nullptr;
 	std::vector<std::pair<String, ObjectID>> static_geoms = std::move(job.static_geoms);
@@ -1109,6 +1151,8 @@ void MujocoWorldState::_finish_compile() {
 		mirrors.push_back(mi);
 	}
 	_bind_pool_spares();
+	_bind_adoption_slots();
+	_restore_adopted(adopt_carry); // adopted bodies keep going in the new model
 	// Bodies mirrored from the pool while the compile ran: mirror them again in the new model.
 	for (ObjectID id : old_mirror_nodes) {
 		if (_mirror_index(id) < 0) {
@@ -1485,6 +1529,7 @@ void MujocoWorldState::physics_tick(double p_delta) {
 	}
 	_process_pending_mirrors();
 	_apply_moves(false);
+	_adoption_pass();
 	ticks++;
 
 	// Substep accumulator (SPEC §7.1 point 4), in units of timesteps. The remainder is carried
@@ -1507,6 +1552,7 @@ void MujocoWorldState::manual_step(int p_substeps) {
 	}
 	_process_pending_mirrors();
 	_apply_moves(false);
+	_adoption_pass();
 	ticks++;
 	int n = p_substeps;
 	if (n < 0) {
@@ -1544,6 +1590,7 @@ void MujocoWorldState::_advance(int p_substeps) {
 	if (p_substeps > 0) {
 		mj_forward(m, d);
 	}
+	_drive_adopted();
 	// Applied forces act for one tick, like RigidBody3D.apply_force (SPEC §5.4).
 	mju_zero(d->xfrc_applied, 6 * m->nbody);
 	last_step_usec = (double)(Time::get_singleton()->get_ticks_usec() - t0);
@@ -1933,6 +1980,14 @@ Dictionary MujocoWorldState::get_stats() const {
 	}
 	s["mirror_pool_free"] = free_slots;
 	s["mirror_pool_assignments"] = pool_assignments;
+	s["adopted"] = (int64_t)adopted.size();
+	s["adoptions"] = adoptions;
+	s["releases"] = releases;
+	int64_t free_adopt = 0;
+	for (const AdoptSlot &as : adopt_slots) {
+		free_adopt += as.used ? 0 : 1;
+	}
+	s["adoption_slots_free"] = free_adopt;
 	s["last_error"] = last_error;
 	return s;
 }

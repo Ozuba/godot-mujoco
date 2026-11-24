@@ -132,6 +132,10 @@ void MujocoWorldState::mirror_node_removed(Node *p_node) {
 	if (i >= 0) {
 		_release_mirror(i);
 	}
+	int a = _adopted_index(id);
+	if (a >= 0) {
+		_release_index(a, false); // freed while adopted: just free its spare
+	}
 }
 
 void MujocoWorldState::_release_mirror(size_t p_index) {

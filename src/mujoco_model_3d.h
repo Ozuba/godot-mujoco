@@ -47,6 +47,7 @@ private:
 	HashMap<String, Ref<RefCounted>> handle_cache; // one handle object per element (SPEC §5.4)
 	int visuals = VISUALS_NODES;
 	int visual_groups = 0b111;
+	double interaction_radius = 0.0;
 
 	MujocoWorldState *world_state = nullptr;
 	Vector<MujocoAttachment3D *> attachments;
@@ -107,6 +108,8 @@ public:
 	Dictionary get_overrides() const { return overrides; }
 	void set_visuals(int p_visuals);
 	int get_visuals() const { return visuals; }
+	void set_interaction_radius(double p_radius);
+	double get_interaction_radius() const { return interaction_radius; }
 	void set_visual_groups(int p_groups);
 	int get_visual_groups() const { return visual_groups; }
 

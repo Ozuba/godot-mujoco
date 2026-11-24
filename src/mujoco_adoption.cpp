@@ -1,0 +1,816 @@
+// Adoption (SPEC §7.5): a Godot RigidBody3D inside a robot's interaction volume is handed to
+// MuJoCo (a spare free body takes its shape, mass properties, pose and velocities, and the Godot
+// body is frozen and driven from MuJoCo), and handed back when it has left every volume and slowed
+// down. Momentum is carried over exactly, up to Godot's single-precision storage.
+#include "mujoco_model_3d.h"
+#include "mujoco_overrides.h"
+#include "mujoco_world.h"
+#include "mujoco_world_state.h"
+
+#include <godot_cpp/classes/box_shape3d.hpp>
+#include <godot_cpp/classes/capsule_shape3d.hpp>
+#include <godot_cpp/classes/collision_shape3d.hpp>
+#include <godot_cpp/classes/convex_polygon_shape3d.hpp>
+#include <godot_cpp/classes/cylinder_shape3d.hpp>
+#include <godot_cpp/classes/physics_direct_body_state3d.hpp>
+#include <godot_cpp/classes/physics_direct_space_state3d.hpp>
+#include <godot_cpp/classes/physics_material.hpp>
+#include <godot_cpp/classes/physics_server3d.hpp>
+#include <godot_cpp/classes/physics_shape_query_parameters3d.hpp>
+#include <godot_cpp/classes/rigid_body3d.hpp>
+#include <godot_cpp/classes/sphere_shape3d.hpp>
+#include <godot_cpp/classes/world3d.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
+#include <algorithm>
+
+namespace godot_mujoco {
+
+static const mjtNum ADOPT_PARK[3] = { 0, -20000, 0 };
+
+static int adopt_type(const String &p_name) {
+	if (p_name == "box") {
+		return mjGEOM_BOX;
+	}
+	if (p_name == "sphere") {
+		return mjGEOM_SPHERE;
+	}
+	if (p_name == "capsule") {
+		return mjGEOM_CAPSULE;
+	}
+	if (p_name == "cylinder") {
+		return mjGEOM_CYLINDER;
+	}
+	return -1;
+}
+
+static std::vector<ShapeDesc> body_shapes(RigidBody3D *rb) {
+	// Shapes are direct children, so their own transform is their pose relative to the body: exact
+	// and stable while the body moves (it also keys exact slots).
+	std::vector<ShapeDesc> out;
+	for (int i = 0; i < rb->get_child_count(); i++) {
+		CollisionShape3D *cs = Object::cast_to<CollisionShape3D>(rb->get_child(i));
+		if (cs && !cs->is_disabled() && cs->get_shape().is_valid()) {
+			out.push_back({ cs->get_shape(), cs->get_transform() });
+		}
+	}
+	return out;
+}
+
+// Bodies with identical shapes (same resources at the same poses) share exact slots.
+static String shapes_key(const std::vector<ShapeDesc> &p_shapes) {
+	String key;
+	for (const ShapeDesc &s : p_shapes) {
+		key += vformat("%d@%s;", (int64_t)s.shape->get_instance_id(), String(Variant(s.local)));
+	}
+	return key;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Slots (compiled into the world)
+
+void MujocoWorldState::_add_adoption_slots(mjSpec *p_spec) {
+	adopt_slots.clear();
+	mjsBody *world = mjs_findBody(p_spec, "world");
+	auto add_body = [&](const String &p_name) {
+		mjsBody *b = mjs_addBody(world, nullptr);
+		mjs_setName(b->element, p_name.utf8().get_data());
+		mju_copy3(b->pos, ADOPT_PARK);
+		b->gravcomp = 1; // parked spares don't fall; adopted ones get 1 - gravity_scale
+		mjs_addFreeJoint(b);
+		return b;
+	};
+	Array types = settings.adoption_pool.keys();
+	for (int t = 0; t < types.size(); t++) {
+		String type_name = types[t];
+		int type = adopt_type(type_name);
+		if (type < 0) {
+			UtilityFunctions::push_warning("MuJoCo: adoption_pool: unknown shape type '" + type_name + "' (box, sphere, capsule, cylinder).");
+			continue;
+		}
+		int count = settings.adoption_pool[type_name];
+		for (int i = 0; i < count; i++) {
+			String name = vformat("__pool/adopt/%s/%d", type_name, i);
+			mjsBody *b = add_body(name);
+			mjsGeom *g = mjs_addGeom(b, nullptr);
+			mjs_setName(g->element, (name + "/geom").utf8().get_data());
+			g->type = (mjtGeom)type;
+			g->size[0] = g->size[1] = g->size[2] = 0.05;
+			g->contype = 0;
+			g->conaffinity = 0;
+			g->group = 5;
+			AdoptSlot slot;
+			slot.type = type;
+			adopt_slots.push_back(slot);
+		}
+	}
+	// Exact slots: bodies with the exact shapes of "exact" Godot bodies seen so far.
+	int k = 0;
+	for (const KeyValue<String, ExactShapes> &kv : exact_registry) {
+		for (int j = 0; j < kv.value.slots; j++, k++) {
+			String name = vformat("__adopt/exact/%d", k);
+			mjsBody *b = add_body(name);
+			PackedStringArray warnings;
+			add_godot_shapes(p_spec, b, kv.value.shapes, name, warnings);
+			for (const String &w : warnings) {
+				UtilityFunctions::push_warning("MuJoCo exact adoption: " + w);
+			}
+			AdoptSlot slot;
+			slot.exact_key = kv.key;
+			adopt_slots.push_back(slot);
+		}
+	}
+}
+
+void MujocoWorldState::_bind_adoption_slots() {
+	int pool_index = 0, exact_index = 0;
+	Array types = settings.adoption_pool.keys();
+	std::vector<String> pool_names;
+	for (int t = 0; t < types.size(); t++) {
+		String type_name = types[t];
+		if (adopt_type(type_name) < 0) {
+			continue;
+		}
+		int count = settings.adoption_pool[type_name];
+		for (int i = 0; i < count; i++) {
+			pool_names.push_back(vformat("__pool/adopt/%s/%d", type_name, i));
+		}
+	}
+	for (AdoptSlot &slot : adopt_slots) {
+		String name = slot.type >= 0 ? pool_names[pool_index++] : vformat("__adopt/exact/%d", exact_index++);
+		slot.body = mj_name2id(m, mjOBJ_BODY, name.utf8().get_data());
+		slot.used = false;
+		if (slot.body < 0) {
+			continue;
+		}
+		int j = m->body_jntadr[slot.body];
+		slot.qpos = m->jnt_qposadr[j];
+		slot.dof = m->jnt_dofadr[j];
+	}
+}
+
+int MujocoWorldState::_adopted_index(ObjectID p_node) const {
+	for (size_t i = 0; i < adopted.size(); i++) {
+		if (adopted[i].node == p_node) {
+			return (int)i;
+		}
+	}
+	return -1;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Handover
+
+// The primitive that best stands in for a set of shapes: a single primitive maps exactly;
+// otherwise whichever of box, sphere, capsule and cylinder, fitted to the shapes' bounds in the body
+// frame, has the volume closest to the shapes' own volume (SPEC §7.5 "approximate").
+struct PrimitiveFit {
+	int type = mjGEOM_BOX;
+	mjtNum size[3] = { 0.05, 0.05, 0.05 };
+	Transform3D local;
+};
+
+static PrimitiveFit fit_primitive(const std::vector<ShapeDesc> &p_shapes) {
+	PrimitiveFit f;
+	const Basis z_to_y = Basis(Vector3(1, 0, 0), -Math::PI / 2.0);
+	if (p_shapes.size() == 1) {
+		const ShapeDesc &sd = p_shapes[0];
+		Vector3 s = sd.local.basis.get_scale();
+		bool uniform = Math::abs(s.x - s.y) <= 1e-4 * Math::abs(s.x) && Math::abs(s.x - s.z) <= 1e-4 * Math::abs(s.x);
+		Transform3D local(sd.local.basis.orthonormalized(), sd.local.origin);
+		if (uniform) {
+			if (BoxShape3D *b = Object::cast_to<BoxShape3D>(sd.shape.ptr())) {
+				Vector3 h = b->get_size() * 0.5f * s.x;
+				f.type = mjGEOM_BOX;
+				f.size[0] = h.x;
+				f.size[1] = h.y;
+				f.size[2] = h.z;
+				f.local = local;
+				return f;
+			}
+			if (SphereShape3D *sp = Object::cast_to<SphereShape3D>(sd.shape.ptr())) {
+				f.type = mjGEOM_SPHERE;
+				f.size[0] = sp->get_radius() * s.x;
+				f.local = local;
+				return f;
+			}
+			if (CapsuleShape3D *c = Object::cast_to<CapsuleShape3D>(sd.shape.ptr())) {
+				f.type = mjGEOM_CAPSULE;
+				f.size[0] = c->get_radius() * s.x;
+				f.size[1] = MAX(0.0, c->get_height() * 0.5 - c->get_radius()) * s.x;
+				f.local = Transform3D(local.basis * z_to_y, local.origin);
+				return f;
+			}
+			if (CylinderShape3D *c = Object::cast_to<CylinderShape3D>(sd.shape.ptr())) {
+				f.type = mjGEOM_CYLINDER;
+				f.size[0] = c->get_radius() * s.x;
+				f.size[1] = c->get_height() * 0.5 * s.x;
+				f.local = Transform3D(local.basis * z_to_y, local.origin);
+				return f;
+			}
+		}
+	}
+	// Bounds and volume of everything, in the body frame.
+	AABB bounds;
+	bool first = true;
+	double volume = 0;
+	auto add_point = [&](const Vector3 &p) {
+		bounds = first ? AABB(p, Vector3()) : bounds.expand(p);
+		first = false;
+	};
+	for (const ShapeDesc &sd : p_shapes) {
+		Vector3 s = sd.local.basis.get_scale();
+		double scale3 = Math::abs(s.x * s.y * s.z);
+		PackedVector3Array pts;
+		if (BoxShape3D *b = Object::cast_to<BoxShape3D>(sd.shape.ptr())) {
+			Vector3 h = b->get_size() * 0.5f;
+			for (int k = 0; k < 8; k++) {
+				pts.push_back(Vector3(k & 1 ? h.x : -h.x, k & 2 ? h.y : -h.y, k & 4 ? h.z : -h.z));
+			}
+			volume += 8.0 * h.x * h.y * h.z * scale3;
+		} else if (SphereShape3D *sp = Object::cast_to<SphereShape3D>(sd.shape.ptr())) {
+			double r = sp->get_radius();
+			for (int k = 0; k < 8; k++) {
+				pts.push_back(Vector3(k & 1 ? r : -r, k & 2 ? r : -r, k & 4 ? r : -r));
+			}
+			volume += 4.0 / 3.0 * Math::PI * r * r * r * scale3;
+		} else if (CapsuleShape3D *c = Object::cast_to<CapsuleShape3D>(sd.shape.ptr())) {
+			double r = c->get_radius(), h = c->get_height() * 0.5;
+			for (int k = 0; k < 8; k++) {
+				pts.push_back(Vector3(k & 1 ? r : -r, k & 2 ? h : -h, k & 4 ? r : -r));
+			}
+			volume += (Math::PI * r * r * (2 * h - 2 * r) + 4.0 / 3.0 * Math::PI * r * r * r) * scale3;
+		} else if (CylinderShape3D *c = Object::cast_to<CylinderShape3D>(sd.shape.ptr())) {
+			double r = c->get_radius(), h = c->get_height() * 0.5;
+			for (int k = 0; k < 8; k++) {
+				pts.push_back(Vector3(k & 1 ? r : -r, k & 2 ? h : -h, k & 4 ? r : -r));
+			}
+			volume += Math::PI * r * r * 2 * h * scale3;
+		} else if (ConvexPolygonShape3D *cv = Object::cast_to<ConvexPolygonShape3D>(sd.shape.ptr())) {
+			pts = cv->get_points();
+			AABB a;
+			for (int k = 0; k < pts.size(); k++) {
+				a = k == 0 ? AABB(pts[k], Vector3()) : a.expand(pts[k]);
+			}
+			volume += 0.5 * a.get_volume() * scale3; // a convex hull fills roughly half its box
+		}
+		for (const Vector3 &p : pts) {
+			add_point(sd.local.xform(p));
+		}
+	}
+	if (first) {
+		return f;
+	}
+	Vector3 h = bounds.size * 0.5f;
+	Vector3 c = bounds.get_center();
+	int axis = h.x >= h.y && h.x >= h.z ? 0 : (h.y >= h.z ? 1 : 2); // long axis
+	double lr = Math::sqrt(MAX(h[(axis + 1) % 3] * h[(axis + 1) % 3], h[(axis + 2) % 3] * h[(axis + 2) % 3]));
+	double cand[4] = {
+		8.0 * h.x * h.y * h.z, // box
+		4.0 / 3.0 * Math::PI * MAX(h.x, MAX(h.y, h.z)) * MAX(h.x, MAX(h.y, h.z)) * MAX(h.x, MAX(h.y, h.z)), // sphere
+		Math::PI * lr * lr * MAX(0.0, 2.0 * h[axis] - 2.0 * lr) + 4.0 / 3.0 * Math::PI * lr * lr * lr, // capsule
+		Math::PI * lr * lr * 2.0 * h[axis], // cylinder
+	};
+	int best = 0;
+	for (int i = 1; i < 4; i++) {
+		if (Math::abs(cand[i] - volume) < Math::abs(cand[best] - volume)) {
+			best = i;
+		}
+	}
+	// Rotation taking MuJoCo's z axis to the long axis of the bounds.
+	Basis to_axis;
+	if (axis == 0) {
+		to_axis = Basis(Vector3(0, 1, 0), Math::PI / 2.0);
+	} else if (axis == 1) {
+		to_axis = z_to_y;
+	}
+	switch (best) {
+		case 0:
+			f.type = mjGEOM_BOX;
+			f.size[0] = h.x;
+			f.size[1] = h.y;
+			f.size[2] = h.z;
+			f.local = Transform3D(Basis(), c);
+			break;
+		case 1:
+			f.type = mjGEOM_SPHERE;
+			f.size[0] = MAX(h.x, MAX(h.y, h.z));
+			f.local = Transform3D(Basis(), c);
+			break;
+		case 2:
+			f.type = mjGEOM_CAPSULE;
+			f.size[0] = lr;
+			f.size[1] = MAX(0.0, h[axis] - lr);
+			f.local = Transform3D(to_axis, c);
+			break;
+		default:
+			f.type = mjGEOM_CYLINDER;
+			f.size[0] = lr;
+			f.size[1] = h[axis];
+			f.local = Transform3D(to_axis, c);
+			break;
+	}
+	return f;
+}
+
+// Linear momentum and angular momentum about the world origin of a rigid body.
+static void momentum(double mass, const mjtNum com[3], const mjtNum v_com[3], const mjtNum inertia_world[9], const mjtNum w[3], mjtNum P[3], mjtNum L[3]) {
+	mjtNum Iw[3], cxv[3];
+	mju_mulMatVec3(Iw, inertia_world, w);
+	mju_cross(cxv, com, v_com);
+	for (int i = 0; i < 3; i++) {
+		P[i] = mass * v_com[i];
+		L[i] = Iw[i] + mass * cxv[i];
+	}
+}
+
+static double rel_err(const mjtNum a[3], const mjtNum b[3]) {
+	mjtNum d[3];
+	mju_sub3(d, a, b);
+	double n = MAX(mju_norm3(a), mju_norm3(b));
+	return n > 1e-12 ? mju_norm3(d) / n : mju_norm3(d);
+}
+
+// The world inertia tensor of a slot body in mjModel/mjData terms, and its com and com velocity.
+static void slot_dynamics(const mjModel *m, const mjData *d, const mjtNum *qpos, const mjtNum *qvel, int body,
+		mjtNum com[3], mjtNum v_com[3], mjtNum w[3], mjtNum Iw[9]) {
+	mjtNum R[9], Ri[9], RR[9], D[9] = { 0 }, tmp[9];
+	mju_quat2Mat(R, qpos + 3);
+	mju_quat2Mat(Ri, m->body_iquat + 4 * body);
+	mju_mulMatMat(RR, R, Ri, 3, 3, 3);
+	for (int i = 0; i < 3; i++) {
+		D[4 * i] = m->body_inertia[3 * body + i];
+	}
+	mju_mulMatMat(tmp, RR, D, 3, 3, 3);
+	mju_mulMatMatT(Iw, tmp, RR, 3, 3, 3);
+	mjtNum off[3];
+	mju_mulMatVec3(off, R, m->body_ipos + 3 * body);
+	mju_add3(com, qpos, off);
+	mju_mulMatVec3(w, R, qvel + 3);
+	mjtNum wxo[3];
+	mju_cross(wxo, w, off);
+	mju_add3(v_com, qvel, wxo);
+}
+
+bool MujocoWorldState::adopt(Node *p_body, bool p_report_failure) {
+	RigidBody3D *rb = Object::cast_to<RigidBody3D>(p_body);
+	ERR_FAIL_NULL_V_MSG(rb, false, "MuJoCo adoption: only RigidBody3D nodes can be adopted.");
+	if (!m || !d || !rb->is_inside_tree() || _adopted_index(ObjectID(rb->get_instance_id())) >= 0) {
+		return false;
+	}
+	String policy = rb->get_meta("mujoco_adoption", "approximate");
+	if (policy == "never") {
+		return false;
+	}
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	PhysicsDirectBodyState3D *st = ps->body_get_direct_state(rb->get_rid());
+	if (!st) {
+		return false;
+	}
+	std::vector<ShapeDesc> shapes = body_shapes(rb);
+	if (shapes.empty()) {
+		return false;
+	}
+	int slot = -1;
+	PrimitiveFit fit;
+	if (policy == "exact") {
+		String key = shapes_key(shapes);
+		for (size_t i = 0; i < adopt_slots.size(); i++) {
+			if (!adopt_slots[i].used && adopt_slots[i].exact_key == key && adopt_slots[i].body >= 0) {
+				slot = (int)i;
+				break;
+			}
+		}
+		if (slot < 0) {
+			// A dedicated body with the exact shapes: one recompile, reused afterwards (SPEC §7.5).
+			ExactShapes &ex = exact_registry[key];
+			if (ex.shapes.empty()) {
+				ex.shapes = shapes;
+			}
+			int compiled = 0;
+			for (const AdoptSlot &as : adopt_slots) {
+				compiled += as.exact_key == key ? 1 : 0;
+			}
+			if (ex.slots > compiled) {
+				return false; // a slot is already being compiled
+			}
+			ex.slots = compiled + 1;
+			mark_dirty(vformat("exact adoption slot for '%s'", rb->get_name()));
+			return false;
+		}
+	} else {
+		fit = fit_primitive(shapes);
+		for (size_t i = 0; i < adopt_slots.size(); i++) {
+			if (!adopt_slots[i].used && adopt_slots[i].type == fit.type && adopt_slots[i].body >= 0) {
+				slot = (int)i;
+				break;
+			}
+		}
+		if (slot < 0) {
+			if (p_report_failure && !warned_adopt_pool_empty) {
+				warned_adopt_pool_empty = true;
+				UtilityFunctions::push_warning(vformat("MuJoCo: the adoption pool has no free %s spare for '%s'; it stays mirrored (raise adoption_pool).",
+						mju_type2Str(mjOBJ_GEOM), rb->get_name()));
+			}
+			return false;
+		}
+	}
+	AdoptSlot &s = adopt_slots[slot];
+	int b = s.body;
+	int g0 = m->body_geomadr[b], gn = m->body_geomnum[b];
+	if (s.type >= 0) {
+		int g = g0;
+		mju_copy3(m->geom_size + 3 * g, fit.size);
+		Frame lf = Frame::from_transform(fit.local);
+		mju_copy3(m->geom_pos + 3 * g, lf.pos);
+		mju_copy4(m->geom_quat + 4 * g, lf.quat);
+		update_geom_bounds(m, g);
+	}
+	double friction = 1.0;
+	if (rb->get_physics_material_override().is_valid()) {
+		friction = rb->get_physics_material_override()->get_friction();
+	}
+	ObjectID node_id(rb->get_instance_id());
+	for (int g = g0; g < g0 + gn; g++) {
+		m->geom_contype[g] = (int)rb->get_collision_layer();
+		m->geom_conaffinity[g] = (int)rb->get_collision_mask();
+		m->geom_friction[3 * g] = friction;
+		if (g < (int)geom_static.size()) {
+			geom_static[g] = node_id; // contacts report the Godot body
+		}
+	}
+	refresh_body_collision(m, b);
+
+	// Mass properties from Godot's physics state, so momentum carries over exactly: the full world
+	// inertia tensor is decomposed into MuJoCo's principal moments and axes, in double precision.
+	Transform3D T = st->get_transform();
+	Frame f = Frame::from_transform(T);
+	mjtNum R[9];
+	mju_quat2Mat(R, f.quat);
+	double mass = 1.0 / (double)st->get_inverse_mass();
+	Basis iinv = st->get_inverse_inertia_tensor();
+	mjtNum Iinv[9] = { iinv[0][0], iinv[0][1], iinv[0][2], iinv[1][0], iinv[1][1], iinv[1][2], iinv[2][0], iinv[2][1], iinv[2][2] };
+	mjtNum Iw[9], Ib[9], tmp[9];
+	{
+		// Invert the symmetric 3x3 (Godot stores the inverse).
+		const mjtNum *a = Iinv;
+		mjtNum det = a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6]) + a[2] * (a[3] * a[7] - a[4] * a[6]);
+		if (mju_abs(det) < 1e-300) {
+			return false;
+		}
+		Iw[0] = (a[4] * a[8] - a[5] * a[7]) / det;
+		Iw[1] = (a[2] * a[7] - a[1] * a[8]) / det;
+		Iw[2] = (a[1] * a[5] - a[2] * a[4]) / det;
+		Iw[3] = (a[5] * a[6] - a[3] * a[8]) / det;
+		Iw[4] = (a[0] * a[8] - a[2] * a[6]) / det;
+		Iw[5] = (a[2] * a[3] - a[0] * a[5]) / det;
+		Iw[6] = (a[3] * a[7] - a[4] * a[6]) / det;
+		Iw[7] = (a[1] * a[6] - a[0] * a[7]) / det;
+		Iw[8] = (a[0] * a[4] - a[1] * a[3]) / det;
+	}
+	mju_mulMatTMat(tmp, R, Iw, 3, 3, 3);
+	mju_mulMatMat(Ib, tmp, R, 3, 3, 3); // body frame: R^T Iw R
+	for (int i = 0; i < 3; i++) {
+		for (int j = i + 1; j < 3; j++) {
+			Ib[3 * i + j] = Ib[3 * j + i] = 0.5 * (Ib[3 * i + j] + Ib[3 * j + i]);
+		}
+	}
+	mjtNum eigval[3], eigvec[9], iquat[4];
+	mju_eig3(eigval, eigvec, iquat, Ib);
+	Vector3 com_off = st->get_center_of_mass(); // from the origin, world frame
+	mjtNum off[3], ipos[3];
+	vec_to_mj(com_off, off);
+	mju_mulMatTVec3(ipos, R, off);
+	m->body_mass[b] = mass;
+	m->body_subtreemass[b] = mass;
+	mju_copy3(m->body_inertia + 3 * b, eigval);
+	mju_copy4(m->body_iquat + 4 * b, iquat);
+	mju_copy3(m->body_ipos + 3 * b, ipos);
+	m->body_gravcomp[b] = 1.0 - rb->get_gravity_scale();
+	double mean_inertia = (eigval[0] + eigval[1] + eigval[2]) / 3.0;
+	m->body_invweight0[2 * b] = 1.0 / mass;
+	m->body_invweight0[2 * b + 1] = mean_inertia > 0 ? 1.0 / mean_inertia : 0;
+	for (int k = 0; k < 6; k++) {
+		m->dof_invweight0[s.dof + k] = k < 3 ? 1.0 / mass : m->body_invweight0[2 * b + 1];
+	}
+
+	// State: the free joint's linear velocity is that of the body origin; its angular velocity is
+	// in the body frame. Godot's linear velocity is the center of mass's.
+	mjtNum v_com[3], w[3], wxo[3];
+	vec_to_mj(st->get_linear_velocity(), v_com);
+	vec_to_mj(st->get_angular_velocity(), w);
+	mjtNum *qpos = d->qpos + s.qpos;
+	mjtNum *qvel = d->qvel + s.dof;
+	mju_copy3(qpos, f.pos);
+	mju_copy4(qpos + 3, f.quat);
+	mju_cross(wxo, w, off);
+	mju_sub3(qvel, v_com, wxo);
+	mju_mulMatTVec3(qvel + 3, R, w);
+
+	// Momentum before (Godot's state) and after (MuJoCo's), for the handover check.
+	mjtNum com_g[3], Pg[3], Lg[3];
+	mju_add3(com_g, f.pos, off);
+	momentum(mass, com_g, v_com, Iw, w, Pg, Lg);
+	mjtNum com_m[3], vcm[3], wm[3], Iwm[9], Pm[3], Lm[3];
+	slot_dynamics(m, d, qpos, qvel, b, com_m, vcm, wm, Iwm);
+	momentum(m->body_mass[b], com_m, vcm, Iwm, wm, Pm, Lm);
+	last_handover = Dictionary();
+	last_handover["direction"] = "godot_to_mujoco";
+	last_handover["body"] = rb;
+	last_handover["linear_rel_error"] = rel_err(Pg, Pm);
+	last_handover["angular_rel_error"] = rel_err(Lg, Lm);
+	last_handover["linear_momentum"] = vec_from_mj(Pm);
+
+	// Hand over: the Godot body is frozen and driven from MuJoCo; its mirror is removed.
+	rb->set_freeze_mode(RigidBody3D::FREEZE_MODE_KINEMATIC);
+	rb->set_freeze_enabled(true);
+	int mirror = _mirror_index(node_id);
+	if (mirror >= 0) {
+		_release_mirror(mirror);
+	}
+	pending_mirrors.erase(std::remove(pending_mirrors.begin(), pending_mirrors.end(), node_id), pending_mirrors.end());
+	s.used = true;
+	Adopted a;
+	a.node = node_id;
+	a.rid = rb->get_rid();
+	a.slot = slot;
+	adopted.push_back(a);
+	adoptions++;
+	if (world_node) {
+		world_node->emit_signal("body_adopted", rb);
+	}
+	return true;
+}
+
+void MujocoWorldState::_release_index(size_t p_index, bool p_emit) {
+	Adopted a = adopted[p_index];
+	adopted.erase(adopted.begin() + p_index);
+	AdoptSlot &s = adopt_slots[a.slot];
+	int b = s.body;
+	RigidBody3D *rb = Object::cast_to<RigidBody3D>(ObjectDB::get_instance(a.node));
+	if (m && d && b >= 0) {
+		mjtNum *qpos = d->qpos + s.qpos;
+		mjtNum *qvel = d->qvel + s.dof;
+		mjtNum com[3], v_com[3], w[3], Iw[9];
+		slot_dynamics(m, d, qpos, qvel, b, com, v_com, w, Iw);
+		if (rb && rb->is_inside_tree()) {
+			Transform3D T = xform_from_quat(qpos, qpos + 3);
+			rb->set_freeze_enabled(false);
+			PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+			ps->body_set_state(a.rid, PhysicsServer3D::BODY_STATE_TRANSFORM, T);
+			ps->body_set_state(a.rid, PhysicsServer3D::BODY_STATE_LINEAR_VELOCITY, vec_from_mj(v_com));
+			ps->body_set_state(a.rid, PhysicsServer3D::BODY_STATE_ANGULAR_VELOCITY, vec_from_mj(w));
+			rb->set_global_transform(T);
+			// Momentum after, from what Godot stores (single precision), for the handover check.
+			mjtNum P[3], L[3], Pg[3], Lg[3], vg[3], wg[3];
+			momentum(m->body_mass[b], com, v_com, Iw, w, P, L);
+			vec_to_mj(vec_from_mj(v_com), vg);
+			vec_to_mj(vec_from_mj(w), wg);
+			momentum(m->body_mass[b], com, vg, Iw, wg, Pg, Lg);
+			last_handover = Dictionary();
+			last_handover["direction"] = "mujoco_to_godot";
+			last_handover["body"] = rb;
+			last_handover["linear_rel_error"] = rel_err(P, Pg);
+			last_handover["angular_rel_error"] = rel_err(L, Lg);
+			last_handover["linear_momentum"] = vec_from_mj(P);
+		}
+		// Park the spare.
+		mju_copy3(qpos, ADOPT_PARK);
+		mjtNum ident[4] = { 1, 0, 0, 0 };
+		mju_copy4(qpos + 3, ident);
+		mju_zero(qvel, 6);
+		m->body_gravcomp[b] = 1;
+		for (int g = m->body_geomadr[b]; g < m->body_geomadr[b] + m->body_geomnum[b]; g++) {
+			m->geom_contype[g] = 0;
+			m->geom_conaffinity[g] = 0;
+			if (g < (int)geom_static.size()) {
+				geom_static[g] = ObjectID();
+			}
+		}
+		refresh_body_collision(m, b);
+	}
+	s.used = false;
+	releases++;
+	if (rb && rb->is_inside_tree()) {
+		pending_mirrors.push_back(a.node); // mirrored again
+		if (p_emit && world_node) {
+			world_node->emit_signal("body_released", rb);
+		}
+	}
+}
+
+void MujocoWorldState::release(Node *p_body) {
+	int i = p_body ? _adopted_index(ObjectID(p_body->get_instance_id())) : -1;
+	if (i >= 0) {
+		_release_index(i, true);
+	}
+}
+
+Array MujocoWorldState::get_adopted_bodies() const {
+	Array out;
+	for (const Adopted &a : adopted) {
+		out.push_back(ObjectDB::get_instance(a.node));
+	}
+	return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Per tick
+
+// Interaction volumes (SPEC §7.4): one sphere query per collision-bearing body of each instance
+// with interaction_radius > 0, filtered to adoptable_layers.
+void MujocoWorldState::_adoption_pass() {
+	if (!m || !d || (adopt_slots.empty() && adopted.empty())) {
+		return;
+	}
+	World3D *w = Object::cast_to<World3D>(ObjectDB::get_instance(ObjectID(world_id)));
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	if (!w || !ps) {
+		return;
+	}
+	PhysicsDirectSpaceState3D *space = w->get_direct_space_state();
+	if (!space) {
+		return;
+	}
+	if (!query_sphere.is_valid()) {
+		query_sphere = ps->sphere_shape_create();
+	}
+	for (Adopted &a : adopted) {
+		a.in_volume = false;
+	}
+	std::vector<RigidBody3D *> candidates;
+	Ref<PhysicsShapeQueryParameters3D> q;
+	q.instantiate();
+	q->set_shape_rid(query_sphere);
+	q->set_collision_mask((uint32_t)settings.adoptable_layers);
+	q->set_collide_with_areas(false);
+	q->set_collide_with_bodies(true);
+	for (const InstanceBinding &bi : bindings) {
+		if (!bi.node || bi.node->get_interaction_radius() <= 0) {
+			continue;
+		}
+		double grow = bi.node->get_interaction_radius();
+		for (int64_t rb = 1; rb < bi.ref->nbody; rb++) {
+			int wb = bi.body[rb];
+			if (wb <= 0) {
+				continue;
+			}
+			double radius = -1;
+			for (int g = m->body_geomadr[wb]; g >= 0 && g < m->body_geomadr[wb] + m->body_geomnum[wb]; g++) {
+				if (m->geom_contype[g] || m->geom_conaffinity[g]) {
+					mjtNum dvec[3];
+					mju_sub3(dvec, d->geom_xpos + 3 * g, d->xpos + 3 * wb);
+					radius = MAX(radius, mju_norm3(dvec) + m->geom_rbound[g]);
+				}
+			}
+			if (radius < 0) {
+				continue;
+			}
+			ps->shape_set_data(query_sphere, radius + grow);
+			q->set_transform(Transform3D(Basis(), vec_from_mj(d->xpos + 3 * wb)));
+			TypedArray<Dictionary> hits = space->intersect_shape(q, 32);
+			for (int h = 0; h < hits.size(); h++) {
+				Dictionary hit = hits[h];
+				RigidBody3D *body = Object::cast_to<RigidBody3D>((Object *)hit.get("collider", Variant()));
+				if (!body) {
+					continue; // proxies report MujocoBody handles; static bodies aren't adopted
+				}
+				int ai = _adopted_index(ObjectID(body->get_instance_id()));
+				if (ai >= 0) {
+					adopted[ai].in_volume = true;
+				} else if (std::find(candidates.begin(), candidates.end(), body) == candidates.end()) {
+					candidates.push_back(body);
+				}
+			}
+		}
+	}
+	for (RigidBody3D *c : candidates) {
+		if (!c->is_freeze_enabled()) {
+			adopt(c, true);
+		}
+	}
+	// Release bodies that left every volume and stayed slow for release_ticks ticks.
+	for (int i = (int)adopted.size() - 1; i >= 0; i--) {
+		Adopted &a = adopted[i];
+		if (!ObjectDB::get_instance(a.node)) {
+			_release_index(i, false);
+			continue;
+		}
+		const AdoptSlot &s = adopt_slots[a.slot];
+		mjtNum com[3], v_com[3], wv[3], Iw[9];
+		slot_dynamics(m, d, d->qpos + s.qpos, d->qvel + s.dof, s.body, com, v_com, wv, Iw);
+		bool slow = mju_norm3(v_com) < settings.release_speed && mju_norm3(wv) < 10 * settings.release_speed;
+		a.quiet_ticks = (!a.in_volume && slow) ? a.quiet_ticks + 1 : 0;
+		if (a.quiet_ticks >= settings.release_ticks) {
+			_release_index(i, true);
+		}
+	}
+}
+
+// Adopted Godot bodies follow their MuJoCo spares, through the physics server (SPEC §7.2, §7.5).
+void MujocoWorldState::_drive_adopted() {
+	if (adopted.empty()) {
+		return;
+	}
+	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
+	for (const Adopted &a : adopted) {
+		const AdoptSlot &s = adopt_slots[a.slot];
+		Transform3D T = xform_from_mat(d->xpos + 3 * s.body, d->xmat + 9 * s.body);
+		ps->body_set_state(a.rid, PhysicsServer3D::BODY_STATE_TRANSFORM, T);
+		if (RigidBody3D *rb = Object::cast_to<RigidBody3D>(ObjectDB::get_instance(a.node))) {
+			rb->set_global_transform(T);
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// Carrying adopted bodies across recompiles
+
+
+
+void MujocoWorldState::_capture_adopted(std::vector<AdoptCarry> &r_carry) const {
+	r_carry.clear();
+	if (!m || !d) {
+		return;
+	}
+	for (const Adopted &a : adopted) {
+		const AdoptSlot &s = adopt_slots[a.slot];
+		AdoptCarry c;
+		c.a = a;
+		c.type = s.type;
+		c.exact_key = s.exact_key;
+		mju_copy(c.qpos, d->qpos + s.qpos, 7);
+		mju_copy(c.qvel, d->qvel + s.dof, 6);
+		int b = s.body;
+		c.mass = m->body_mass[b];
+		mju_copy3(c.inertia, m->body_inertia + 3 * b);
+		mju_copy3(c.ipos, m->body_ipos + 3 * b);
+		mju_copy4(c.iquat, m->body_iquat + 4 * b);
+		c.gravcomp = m->body_gravcomp[b];
+		c.invweight[0] = m->body_invweight0[2 * b];
+		c.invweight[1] = m->body_invweight0[2 * b + 1];
+		int g = m->body_geomadr[b];
+		mju_copy3(c.gsize, m->geom_size + 3 * g);
+		mju_copy3(c.gpos, m->geom_pos + 3 * g);
+		mju_copy4(c.gquat, m->geom_quat + 4 * g);
+		c.contype = m->geom_contype[g];
+		c.conaffinity = m->geom_conaffinity[g];
+		c.friction = m->geom_friction[3 * g];
+		r_carry.push_back(c);
+	}
+}
+
+void MujocoWorldState::_restore_adopted(const std::vector<AdoptCarry> &p_carry) {
+	adopted.clear();
+	for (const AdoptCarry &c : p_carry) {
+		int slot = -1;
+		for (size_t i = 0; i < adopt_slots.size(); i++) {
+			const AdoptSlot &s = adopt_slots[i];
+			if (!s.used && s.body >= 0 && s.type == c.type && s.exact_key == c.exact_key) {
+				slot = (int)i;
+				break;
+			}
+		}
+		RigidBody3D *rb = Object::cast_to<RigidBody3D>(ObjectDB::get_instance(c.a.node));
+		if (slot < 0 || !rb) {
+			if (rb) {
+				rb->set_freeze_enabled(false); // no slot in the new world: back to Godot
+				pending_mirrors.push_back(c.a.node);
+			}
+			continue;
+		}
+		AdoptSlot &s = adopt_slots[slot];
+		int b = s.body;
+		m->body_mass[b] = c.mass;
+		m->body_subtreemass[b] = c.mass;
+		mju_copy3(m->body_inertia + 3 * b, c.inertia);
+		mju_copy3(m->body_ipos + 3 * b, c.ipos);
+		mju_copy4(m->body_iquat + 4 * b, c.iquat);
+		m->body_gravcomp[b] = c.gravcomp;
+		m->body_invweight0[2 * b] = c.invweight[0];
+		m->body_invweight0[2 * b + 1] = c.invweight[1];
+		for (int g = m->body_geomadr[b]; g < m->body_geomadr[b] + m->body_geomnum[b]; g++) {
+			if (s.type >= 0) {
+				mju_copy3(m->geom_size + 3 * g, c.gsize);
+				mju_copy3(m->geom_pos + 3 * g, c.gpos);
+				mju_copy4(m->geom_quat + 4 * g, c.gquat);
+				update_geom_bounds(m, g);
+			}
+			m->geom_contype[g] = c.contype;
+			m->geom_conaffinity[g] = c.conaffinity;
+			m->geom_friction[3 * g] = c.friction;
+			if (g < (int)geom_static.size()) {
+				geom_static[g] = c.a.node;
+			}
+		}
+		refresh_body_collision(m, b);
+		mju_copy(d->qpos + s.qpos, c.qpos, 7);
+		mju_copy(d->qvel + s.dof, c.qvel, 6);
+		s.used = true;
+		Adopted a = c.a;
+		a.slot = slot;
+		adopted.push_back(a);
+	}
+}
+
+} // namespace godot_mujoco

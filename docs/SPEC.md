@@ -1,6 +1,6 @@
 # godot_mujoco — MuJoCo as a physics co-solver for Godot
 
-Status: M1–M4 implemented; see `docs/DECISIONS.md` for how each section was implemented.
+Status: M1–M5 implemented; see `docs/DECISIONS.md` for how each section was implemented.
 Revision 5. Revision 2 made models resources wrapping an `mjSpec`, placed by instance nodes (§12 explains why).
 Revision 3 added URDF mesh handling, substep controllers, state save and load, contact signals, fractional substeps, velocity extrapolation for mirrors, kinematic updates through the physics server, and defined editor behaviour.
 Revision 4 settles the open questions (§14.1); most visibly, model files are now imported into self-contained resources, so they work in exported games (§5.1).
@@ -393,9 +393,9 @@ Each instance with `interaction_radius > 0` has an interaction volume: the union
 3. **Hand over the state:** copy the pose and velocities into the spare's `qpos` / `qvel`.
 4. **Freeze the Godot body** (`freeze = true`, `freeze_mode = KINEMATIC`) and drive its transform from MuJoCo every tick, through the server like proxies (§7.2). As a frozen kinematic body it still pushes Godot bodies, so it needs no separate proxy.
 
-**Releasing** a body when it has left every interaction volume and moved slower than a threshold for a number of ticks (both settings): unfreeze it, copy its velocities back, and return the spare to the pool. Spares are parked far away with collisions disabled while unused.
+**Releasing** a body when it has left every interaction volume and moved slower than a threshold for a number of ticks (both settings): unfreeze it, copy its velocities back, and return the spare to the pool. Spares are parked far away with collisions disabled and gravity compensated while unused; a body's `gravity_scale` maps to the spare's `gravcomp` (1 - gravity_scale). Spares are only compiled into worlds with an instance whose `interaction_radius` is above zero (each is a free body, 6 dofs). Adopted bodies are carried across recompiles.
 
-**Guarantees:** handovers in either direction conserve linear and angular momentum to floating-point accuracy. Adoption never recompiles, except the one-time `"exact"` setup. `body_adopted` / `body_released` are emitted, and `adopt(body)` / `release(body)` on `MujocoWorld` force a handover.
+**Guarantees:** handovers in either direction conserve linear and angular momentum to floating-point accuracy: exactly from Godot to MuJoCo (the body's mass, center of mass and full world inertia tensor are taken from its physics state and decomposed in double precision), and to Godot's single-precision storage of velocities from MuJoCo to Godot (~1e-8 relative). Adoption never recompiles, except the one-time `"exact"` setup. `body_adopted` / `body_released` are emitted, and `adopt(body)` / `release(body)` on `MujocoWorld` force a handover.
 
 ### 7.6 Threading
 - **Default (`threaded = false`):** MuJoCo steps on the physics callback thread.
@@ -486,7 +486,7 @@ Building the world (§6) is separate from stepping it. A future headless mode co
 | **M2 Composition, editing and control** (done) | Nested instances, `overrides` and override properties (compile time and runtime), spec editing from code, `MANUAL` mode, `MujocoWorld` settings (incl. space gravity and pause), `MujocoController`, `save_state` / `load_state`, contact signals | An arm with a gripper composed in Godot behaves like the hand-merged MJCF in `simulate` within tolerance. A runtime damping override takes effect with zero recompiles. The world's `save_mjcf` output reloads in MuJoCo and reproduces the trajectory within 1e-6 rad over 5 s. A `_substep` PD controller runs at 500 Hz and matches the same controller run inside `simulate`. Loading a saved state and replaying the same controls reproduces the trajectory bit for bit. |
 | **M3 Shared geometry and proxies** (done) | Static sharing, shape mapping, collision filtering, proxies, convex decomposition tool | A free-floating MuJoCo box dropped onto shared, decomposed level geometry rests without penetrating more than its margin. A Godot raycast hits a moving arm link and returns its `MujocoBody` handle. A Jolt ball rolled into the arm bounces off it, with the separate physics thread off and on. |
 | **M4 Mirrors** (done) | Mocap mirrors of kinematic and non-adopted rigid Godot bodies | An `AnimatableBody3D` door pushes a free MuJoCo object. A wheeled MuJoCo robot can't drive through a Godot `CharacterBody3D`. MuJoCo reports no contacts between mirrors and shared static geoms, or between two mirrors (§6.3). |
-| **M5 Adoption** | Interaction volumes, pool, handover both ways, adoption policies; mirror pool; background recompiles | The arm grasps a Jolt `RigidBody3D` box inside its volume and lifts it; the released box comes to rest in Godot physics. Momentum is conserved across each handover within 1e-9 relative. No recompiles happen during the test. An `"exact"` convex-mesh tool recompiles once on its first adoption and never again. |
+| **M5 Adoption** (done) | Interaction volumes, pool, handover both ways, adoption policies; mirror pool; background recompiles | The arm grasps a Jolt `RigidBody3D` box inside its volume and lifts it; the released box comes to rest in Godot physics. Momentum is conserved across each handover within 1e-9 relative. No recompiles happen during the test. An `"exact"` convex-mesh tool recompiles once on its first adoption and never again. |
 | **M6 Polish** | Threading, debug draw, inspector plugin, import as editable scene (§14.2 #20), performance targets (§11.1) | Threaded mode behaves identically apart from the documented extra tick of lag. Targets met on the reference machine. |
 
 ## 14. Decisions and open questions

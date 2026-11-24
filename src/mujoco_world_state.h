@@ -51,6 +51,10 @@ struct WorldSettings {
 	bool proxies = true;
 	int64_t mirror_layers = 1;
 	Dictionary mirror_pool; // primitive type name -> spare count (SPEC §7.3)
+	int64_t adoptable_layers = 1;
+	Dictionary adoption_pool; // primitive type name -> spare count (SPEC §7.5)
+	double release_speed = 0.05;
+	int64_t release_ticks = 30;
 	bool background_recompile = true;
 
 	static WorldSettings from_project_settings();
@@ -167,6 +171,16 @@ public:
 	std::vector<Mirror> mirrors;
 	std::vector<ObjectID> pending_mirrors; // added or changed since the last tick
 
+	// Adoption (SPEC §7.5): Godot RigidBody3Ds handed to MuJoCo inside interaction volumes.
+	struct AdoptSlot {
+		int type = -1; // mjtGeom for pool spares, -1 for exact slots
+		String exact_key; // exact slots: the shapes they were built for
+		int body = -1;
+		int qpos = -1;
+		int dof = -1;
+		bool used = false;
+	};
+
 	// Background recompiles (SPEC §6.5): prepared on the main thread, compiled on a worker,
 	// swapped in at the start of a tick. The old model keeps simulating meanwhile.
 	struct CompileJob {
@@ -180,6 +194,7 @@ public:
 		WorldSettings settings;
 		std::vector<StaticWatch> static_watched;
 		std::vector<PoolSlot> slots;
+		std::vector<AdoptSlot> adopt_slots;
 		std::vector<std::pair<String, ObjectID>> static_geoms;
 		std::vector<MirrorRecord> mirror_records;
 		std::vector<MujocoModel3D *> order, failed;
@@ -188,6 +203,37 @@ public:
 		bool editor = false;
 	};
 	CompileJob job;
+
+	std::vector<AdoptSlot> adopt_slots;
+	struct ExactShapes {
+		std::vector<ShapeDesc> shapes;
+		int slots = 0; // how many bodies with these shapes need a slot at once
+	};
+	HashMap<String, ExactShapes> exact_registry; // survives recompiles
+	struct Adopted {
+		ObjectID node;
+		RID rid;
+		int slot = -1;
+		int quiet_ticks = 0;
+		bool in_volume = true;
+	};
+	std::vector<Adopted> adopted;
+	// An adopted body carried across a recompile.
+	struct AdoptCarry {
+		Adopted a;
+		int type;
+		String exact_key;
+		mjtNum qpos[7], qvel[6];
+		mjtNum mass, inertia[3], ipos[3], iquat[4], gravcomp, invweight[2];
+		mjtNum gsize[3], gpos[3], gquat[4];
+		int contype, conaffinity;
+		mjtNum friction;
+	};
+	RID query_sphere;
+	bool warned_adopt_pool_empty = false;
+	Dictionary last_handover; // momentum check of the last handover (tests, debugging)
+	int64_t adoptions = 0;
+	int64_t releases = 0;
 	// Old models, data and specs from swaps, freed off the main thread by the next compile job.
 	std::vector<mjModel *> garbage_models;
 	std::vector<mjData *> garbage_data;
@@ -245,6 +291,9 @@ public:
 	Error load_state(const PackedByteArray &p_state);
 	Dictionary get_stats() const;
 	Array get_contact_pairs() const;
+	bool adopt(Node *p_body, bool p_report_failure = true);
+	void release(Node *p_body);
+	Array get_adopted_bodies() const;
 	bool is_empty() const { return instances.is_empty() && world_node == nullptr; }
 	void run_controllers();
 	// Marks the world dirty if a shared static body moved or changed (SPEC §6.4), or a mirrored body's
@@ -285,6 +334,14 @@ private:
 	int _mirror_index(ObjectID p_node) const;
 	void _add_pool_spares(mjSpec *p_spec);
 	void _bind_pool_spares();
+	void _add_adoption_slots(mjSpec *p_spec);
+	void _bind_adoption_slots();
+	void _adoption_pass();
+	void _drive_adopted();
+	void _release_index(size_t p_index, bool p_emit);
+	int _adopted_index(ObjectID p_node) const;
+	void _capture_adopted(std::vector<AdoptCarry> &r_carry) const;
+	void _restore_adopted(const std::vector<AdoptCarry> &p_carry);
 	void _place_mirrors(double p_dt_since_tick);
 };
 
