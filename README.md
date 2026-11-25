@@ -86,6 +86,7 @@ $GODOT --headless --path . --fixed-fps 60 res://main.tscn -- --test=pendulum
 | `restitution` | Godot's `bounce` in contacts MuJoCo resolves, both directions, against Godot's own result |
 | `isolation` | a model MuJoCo rejects is left out with its error; the rest of the world keeps running |
 | `scale` | 10 robots and 300 Godot balls: tick time and stability, threaded and not |
+| `dynamics` | Jacobians vs finite differences, mass matrix and inverse dynamics, computed-torque tracking, Jacobian IK, MJCF and world welds |
 | `perturb` | `MujocoPerturber`: Ctrl + drag holds a MuJoCo box at the cursor, pulls an arm link, lifts a Godot box; debugger monitors |
 | `decompose_import` | a box dropped into a U-shaped mesh rests inside it with `concave_collision = DECOMPOSE` (on the hull without) |
 | export | the demo exported as a `.pck` runs next to the engine binary with no source model files |
@@ -144,6 +145,13 @@ rod.size = PackedFloat64Array([0.02, 0, 0])   # packed arrays keep double precis
   momentum is conserved across the two engines (a 0.1 kg ball no longer launches a 10 kg crate). `Kinematic` keeps
   the older behaviour, where each engine treats the other's body as infinitely heavy. Each coupling spare costs about
   10 µs per tick; `coupling_pool` sets how many there are.
+- **Kinematics and dynamics** (in the instance's dofs, Godot's world frame; also inside a `MujocoController`):
+  `body.get_jacobian(point)` / `site.get_jacobian()` (linear and angular, 3 × n), `get_mass_matrix()`,
+  `get_bias_forces()`, `inverse_dynamics(qacc)`, `set_generalized_forces(tau)`, `get_center_of_mass()`. Enough for
+  operational-space control, Jacobian IK and computed-torque control in GDScript.
+- **Equality constraints:** `instance.equality("name")` for a model's welds and connects (`active`, `data`), and
+  `world.add_weld(body_a, body_b)` / `add_connect` between bodies of different instances (one recompile).
+  `activate()` holds the bodies where they are, for grasping or latching.
 - **Mouse dragging:** add a `MujocoPerturber` node; at runtime Ctrl + left drag pulls any MuJoCo body or Godot
   rigid body toward the cursor with a damped spring (as in MuJoCo's viewer), and the wheel moves the drag plane.
 - **Debugger monitors:** Debugger → Monitors → MuJoCo shows tick, step and sync time, contacts, instances,

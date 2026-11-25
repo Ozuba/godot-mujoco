@@ -1,6 +1,8 @@
 // MujocoWorld: optional node with the settings of its World3D's MuJoCo world (SPEC §5.5).
 #pragma once
 
+#include "mujoco_handles.h"
+
 #include "mujoco_world_state.h"
 
 #include <godot_cpp/classes/node.hpp>
@@ -117,6 +119,9 @@ public:
 	void set_coupling_pool(const Dictionary &p_v);
 	Dictionary get_coupling_pool() const { return values.coupling_pool; }
 	bool adopt(Node *p_body);
+	Ref<MujocoEquality> add_weld(const Ref<MujocoBody> &p_a, const Ref<MujocoBody> &p_b);
+	Ref<MujocoEquality> add_connect(const Ref<MujocoBody> &p_a, const Ref<MujocoBody> &p_b);
+	void remove_equality(const Ref<MujocoEquality> &p_equality);
 	void release(Node *p_body);
 	Array get_adopted_bodies() const;
 	Dictionary get_last_handover() const;

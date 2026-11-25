@@ -17,6 +17,27 @@ namespace godot_mujoco {
 // ---------------------------------------------------------------------------------------------
 // Common
 
+// A full 3 x nv Jacobian pair restricted to an instance's dofs, row-major, in its dof order
+// (DECISIONS.md D59).
+static Dictionary instance_jacobian(const mjtNum *jacp, const mjtNum *jacr, int nv, const std::vector<int> &dofs) {
+	int n = (int)dofs.size();
+	PackedFloat64Array lin, ang;
+	lin.resize(3 * n);
+	ang.resize(3 * n);
+	for (int row = 0; row < 3; row++) {
+		for (int k = 0; k < n; k++) {
+			int c = dofs[k];
+			lin.set(row * n + k, c >= 0 ? jacp[row * nv + c] : 0.0);
+			ang.set(row * n + k, c >= 0 ? jacr[row * nv + c] : 0.0);
+		}
+	}
+	Dictionary out;
+	out["linear"] = lin;
+	out["angular"] = ang;
+	out["columns"] = n;
+	return out;
+}
+
 void MujocoHandle::_setup(MujocoModel3D *p_instance, const String &p_name, mjtObj p_type) {
 	instance_id = p_instance ? p_instance->get_instance_id() : ObjectID();
 	name = p_name;
@@ -262,6 +283,19 @@ double MujocoBody::get_subtree_mass() const {
 	return r.m->body_subtreemass[r.id];
 }
 
+Dictionary MujocoBody::get_jacobian(const Variant &p_point) const {
+	RESOLVE_OR(Dictionary());
+	std::vector<mjtNum> jacp(3 * r.m->nv), jacr(3 * r.m->nv);
+	mjtNum point[3];
+	if (p_point.get_type() == Variant::VECTOR3) {
+		vec_to_mj((Vector3)p_point, point);
+	} else {
+		mju_copy3(point, r.d->xipos + 3 * r.id); // the center of mass
+	}
+	mj_jac(r.m, r.d, jacp.data(), jacr.data(), point, r.id);
+	return instance_jacobian(jacp.data(), jacr.data(), (int)r.m->nv, r.b->dof);
+}
+
 Vector3 MujocoBody::get_inertia() const {
 	RESOLVE_OR(Vector3());
 	return vec_from_mj(r.m->body_inertia + 3 * r.id);
@@ -381,6 +415,7 @@ void MujocoBody::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_contacts"), &MujocoBody::get_contacts);
 	ClassDB::bind_method(D_METHOD("get_mass"), &MujocoBody::get_mass);
 	ClassDB::bind_method(D_METHOD("get_subtree_mass"), &MujocoBody::get_subtree_mass);
+	ClassDB::bind_method(D_METHOD("get_jacobian", "point"), &MujocoBody::get_jacobian, DEFVAL(Variant()));
 	ClassDB::bind_method(D_METHOD("get_inertia"), &MujocoBody::get_inertia);
 	ADD_PROPERTY(PropertyInfo(Variant::TRANSFORM3D, "global_transform", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_global_transform", "get_global_transform");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "linear_velocity", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_linear_velocity", "get_linear_velocity");
@@ -576,8 +611,16 @@ Transform3D MujocoSite::get_global_transform() const {
 	return xform_from_mat(r.d->site_xpos + 3 * r.id, r.d->site_xmat + 9 * r.id);
 }
 
+Dictionary MujocoSite::get_jacobian() const {
+	RESOLVE_OR(Dictionary());
+	std::vector<mjtNum> jacp(3 * r.m->nv), jacr(3 * r.m->nv);
+	mj_jacSite(r.m, r.d, jacp.data(), jacr.data(), r.id);
+	return instance_jacobian(jacp.data(), jacr.data(), (int)r.m->nv, r.b->dof);
+}
+
 void MujocoSite::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_global_transform"), &MujocoSite::get_global_transform);
+	ClassDB::bind_method(D_METHOD("get_jacobian"), &MujocoSite::get_jacobian);
 	ADD_PROPERTY(PropertyInfo(Variant::TRANSFORM3D, "global_transform", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_global_transform");
 }
 
@@ -664,6 +707,133 @@ void MujocoGeom::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "friction", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_friction", "get_friction");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_layer", PROPERTY_HINT_LAYERS_3D_PHYSICS, "", PROPERTY_USAGE_NONE), "set_collision_layer", "get_collision_layer");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_mask", PROPERTY_HINT_LAYERS_3D_PHYSICS, "", PROPERTY_USAGE_NONE), "set_collision_mask", "get_collision_mask");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Equality (DECISIONS.md D60)
+
+void MujocoEquality::_setup_world(uint64_t p_world, const String &p_name) {
+	world_scope = p_world;
+	name = p_name;
+	type = mjOBJ_EQUALITY;
+}
+
+bool MujocoEquality::resolve(Resolved &r, bool p_error) const {
+	MujocoWorldState *w = nullptr;
+	InstanceBinding *b = nullptr;
+	String full = name;
+	if (world_scope) {
+		w = MujocoServer::get_singleton() ? MujocoServer::get_singleton()->get_world(world_scope, false) : nullptr;
+	} else if (MujocoModel3D *inst = get_instance()) {
+		b = inst->get_binding();
+		w = b ? inst->get_world_state() : nullptr;
+		full = b ? b->prefix + name : name;
+	}
+	if (!w || !w->m) {
+		if (p_error) {
+			ERR_PRINT(vformat("MuJoCo equality '%s': not in a compiled MuJoCo world (yet).", name));
+		}
+		return false;
+	}
+	if (cached_generation != w->generation) {
+		cached_generation = w->generation;
+		cached_id = mj_name2id(w->m, mjOBJ_EQUALITY, full.utf8().get_data());
+	}
+	if (cached_id < 0) {
+		if (p_error) {
+			ERR_PRINT(vformat("MuJoCo: no equality named '%s' in the world (an equality added with add_weld/add_connect needs a recompile first).", name));
+		}
+		return false;
+	}
+	r.w = w;
+	r.b = b;
+	r.m = w->m;
+	r.d = w->data_for_caller();
+	r.id = cached_id;
+	return true;
+}
+
+bool MujocoEquality::is_active() const {
+	RESOLVE_OR(false);
+	return r.d->eq_active[r.id] != 0;
+}
+
+void MujocoEquality::set_active(bool p_active) {
+	RESOLVE_W_OR();
+	r.w->begin_state_write();
+	r.w->data_for_caller()->eq_active[r.id] = p_active ? 1 : 0;
+	r.w->forward();
+}
+
+// Activates the constraint; for welds and connects between bodies, first sets its target to the
+// bodies' current relative pose, so they're held where they are (a grasp, a latch).
+void MujocoEquality::activate(bool p_hold_current_pose) {
+	RESOLVE_W_OR();
+	int t = r.m->eq_type[r.id];
+	if (p_hold_current_pose && r.m->eq_objtype[r.id] == mjOBJ_BODY && (t == mjEQ_WELD || t == mjEQ_CONNECT)) {
+		r.w->wait_for_model_write();
+		const mjData *d = r.w->data_for_caller();
+		int b1 = r.m->eq_obj1id[r.id], b2 = r.m->eq_obj2id[r.id];
+		// The weld point at body 1's origin: anchored there (in body 2's frame), zero relative
+		// position, relative orientation q1^-1 q2. Anchored at body 2's origin instead (MuJoCo's
+		// default), a weld to a distant body sags along the lever (D60).
+		mjtNum q1i[4], q2i[4], dp[3], at[3], qr[4];
+		mju_negQuat(q1i, d->xquat + 4 * b1);
+		mju_negQuat(q2i, d->xquat + 4 * b2);
+		mju_sub3(dp, d->xpos + 3 * b1, d->xpos + 3 * b2);
+		mju_rotVecQuat(at, dp, q2i); // body 1's origin in body 2's frame
+		mjtNum *data = r.m->eq_data + mjNEQDATA * r.id;
+		if (t == mjEQ_WELD) {
+			mju_copy3(data, at);
+			mju_zero3(data + 3);
+			mju_mulQuat(qr, q1i, d->xquat + 4 * b2);
+			mju_copy4(data + 6, qr);
+		} else {
+			mju_zero3(data); // anchor at body 1's origin...
+			mju_copy3(data + 3, at); // ...which is here in body 2
+		}
+	}
+	set_active(true);
+}
+
+PackedFloat64Array MujocoEquality::get_data() const {
+	PackedFloat64Array out;
+	RESOLVE_OR(out);
+	out.resize(mjNEQDATA);
+	for (int k = 0; k < mjNEQDATA; k++) {
+		out.set(k, r.m->eq_data[mjNEQDATA * r.id + k]);
+	}
+	return out;
+}
+
+void MujocoEquality::set_data(const PackedFloat64Array &p_data) {
+	RESOLVE_W_OR();
+	ERR_FAIL_COND_MSG(p_data.size() != mjNEQDATA, vformat("MujocoEquality.set_data: expected %d values.", mjNEQDATA));
+	r.w->wait_for_model_write();
+	for (int k = 0; k < mjNEQDATA; k++) {
+		r.m->eq_data[mjNEQDATA * r.id + k] = p_data[k];
+	}
+}
+
+int MujocoEquality::get_type() const {
+	RESOLVE_OR(-1);
+	return r.m->eq_type[r.id];
+}
+
+void MujocoEquality::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("is_active"), &MujocoEquality::is_active);
+	ClassDB::bind_method(D_METHOD("set_active", "active"), &MujocoEquality::set_active);
+	ClassDB::bind_method(D_METHOD("activate", "hold_current_pose"), &MujocoEquality::activate, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("get_data"), &MujocoEquality::get_data);
+	ClassDB::bind_method(D_METHOD("set_data", "data"), &MujocoEquality::set_data);
+	ClassDB::bind_method(D_METHOD("get_type"), &MujocoEquality::get_type);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "active", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_active", "is_active");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT64_ARRAY, "data", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_data", "get_data");
+	BIND_ENUM_CONSTANT(TYPE_CONNECT);
+	BIND_ENUM_CONSTANT(TYPE_WELD);
+	BIND_ENUM_CONSTANT(TYPE_JOINT);
+	BIND_ENUM_CONSTANT(TYPE_TENDON);
+	BIND_ENUM_CONSTANT(TYPE_FLEX);
 }
 
 } // namespace godot_mujoco

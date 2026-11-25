@@ -70,6 +70,7 @@ static void initialize_godot_mujoco(ModuleInitializationLevel p_level) {
 		GDREGISTER_ABSTRACT_CLASS(MujocoSite);
 		GDREGISTER_ABSTRACT_CLASS(MujocoSensor);
 		GDREGISTER_ABSTRACT_CLASS(MujocoGeom);
+		GDREGISTER_ABSTRACT_CLASS(MujocoEquality);
 		WorldSettings::register_project_settings();
 		MujocoServer::create_singleton();
 	} else if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {

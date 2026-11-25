@@ -705,3 +705,28 @@ thread); 3 background recompiles as the mirror pool runs out (300 balls, 16 sphe
 the current mirrors exactly); 11 couplings; everything finite, the Go2s standing. The runner checks median < 5 ms and
 p95 < 10 ms. The coupling proximity check (every uncoupled rigid mirror against every robot body's bounding sphere,
 36 000 sphere tests per tick here) is included and doesn't need a spatial index at this size.
+
+### D59. Kinematics and dynamics queries
+On handles and instances, in the instance's dofs (the order of `get_qvel`) and Godot's world frame (MuJoCo's), reading
+the stepping state inside a `MujocoController` (thread-safe controllers included): `MujocoBody.get_jacobian(point)`
+(default: the center of mass) and `MujocoSite.get_jacobian()` return `linear` and `angular` 3 × n row-major arrays;
+`MujocoModel3D.get_mass_matrix()` (n × n, from `mj_fullM`), `get_bias_forces()` (`qfrc_bias`),
+`inverse_dynamics(qacc)` (`mj_inverse` on scratch data, one per thread, so the simulation is untouched; contacts and
+constraints included, as in MuJoCo), `set_generalized_forces(tau)` (`qfrc_applied`, for the rest of the tick like
+`apply_force`; logged for threaded stepping) and `get_center_of_mass()`. `tests/dynamics`: Jacobians match finite
+differences (3.5e-4, limited by single-precision transforms), `inverse_dynamics(a) − inverse_dynamics(0) = M a` on the
+arm joints (9e-16; the fingers' equality constraint is acceleration-dependent, as MuJoCo's soft constraints are), a
+computed-torque controller makes an unactuated double pendulum track a trajectory to 2.6e-4 rad, damped
+least-squares IK on the Panda's position servos reaches a target to 6 mm.
+
+### D60. Equality constraints
+`instance.equality(name)` (`MujocoEquality`) for a model's equalities: `active` (`eq_active`, a state write),
+`data` (`eq_data`), `type`. `world.add_weld(a, b)` / `add_connect(a, b)` add equalities between bodies of different
+instances (or a body and the world, with a null body), which a single MJCF can't express; they're inactive, kept
+across recompiles and added after the instances are attached (one background recompile; the handle is valid
+after it). `activate()` first sets the target to the bodies' current relative pose. Found by residual search (the
+constraint rows of `efc_pos` must be zero for the current pose) and a hold test: the relative pose is body 2's pose in
+body 1's frame, and the anchor must be at body 1's origin (expressed in body 2's frame, with zero relative position);
+anchored at body 2's origin (MuJoCo's default), a weld to a distant body, such as the world, sags along the lever and
+lets the body fall. `tests/dynamics`: an MJCF weld holds a crate to 0.4 mm and releases it; a world weld between the
+Panda's hand and a separate box carries the box through a swing to 0.5 mm.

@@ -165,6 +165,7 @@ Ref<MujocoActuator> MujocoModel3D::actuator(const String &p_name) { return _hand
 Ref<MujocoSite> MujocoModel3D::site(const String &p_name) { return _handle<MujocoSite>(p_name, mjOBJ_SITE); }
 Ref<MujocoSensor> MujocoModel3D::sensor(const String &p_name) { return _handle<MujocoSensor>(p_name, mjOBJ_SENSOR); }
 Ref<MujocoGeom> MujocoModel3D::geom(const String &p_name) { return _handle<MujocoGeom>(p_name, mjOBJ_GEOM); }
+Ref<MujocoEquality> MujocoModel3D::equality(const String &p_name) { return _handle<MujocoEquality>(p_name, mjOBJ_EQUALITY); }
 
 // ---------------------------------------------------------------------------------------------
 // Overrides (SPEC §5.2, §6.5)
@@ -506,6 +507,103 @@ PackedFloat64Array MujocoModel3D::get_sensordata() {
 	return gather(world_state->data_for_caller()->sensordata, b->sensordata);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Dynamics (DECISIONS.md D59). Everything is in the instance's dofs (get_qvel's order) and Godot's
+// world frame; inside a MujocoController's _substep it reads the state being stepped.
+
+int MujocoModel3D::get_dof_count() {
+	InstanceBinding *b = get_binding();
+	ERR_FAIL_NULL_V(b, 0);
+	return (int)b->dof.size();
+}
+
+// The joint-space inertia matrix, row-major n x n.
+PackedFloat64Array MujocoModel3D::get_mass_matrix() {
+	PackedFloat64Array out;
+	InstanceBinding *b = get_binding();
+	ERR_FAIL_NULL_V(b, out);
+	const mjModel *m = world_state->m;
+	const mjData *dd = world_state->data_for_caller();
+	int nv = (int)m->nv, n = (int)b->dof.size();
+	std::vector<mjtNum> full((size_t)nv * nv);
+	mj_fullM(m, dd, full.data());
+	out.resize(n * n);
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j < n; j++) {
+			int a = b->dof[i], c = b->dof[j];
+			out.set(i * n + j, a >= 0 && c >= 0 ? full[(size_t)a * nv + c] : 0.0);
+		}
+	}
+	return out;
+}
+
+// Coriolis, centrifugal and gravity forces (MuJoCo's qfrc_bias): M qacc + bias = applied + passive +
+// actuator + constraint forces.
+PackedFloat64Array MujocoModel3D::get_bias_forces() {
+	InstanceBinding *b = get_binding();
+	ERR_FAIL_NULL_V(b, PackedFloat64Array());
+	return gather(world_state->data_for_caller()->qfrc_bias, b->dof);
+}
+
+// The generalized forces that produce the given accelerations of this instance's dofs in the
+// current state (MuJoCo's mj_inverse, on scratch data: the simulation isn't touched). Other dofs
+// keep their current accelerations. Contacts and constraints are included, as in MuJoCo.
+PackedFloat64Array MujocoModel3D::inverse_dynamics(const PackedFloat64Array &p_qacc) {
+	InstanceBinding *b = get_binding();
+	ERR_FAIL_NULL_V(b, PackedFloat64Array());
+	ERR_FAIL_COND_V_MSG((size_t)p_qacc.size() != b->dof.size(), PackedFloat64Array(), vformat("MujocoModel3D.inverse_dynamics: expected %d values, got %d.", (int64_t)b->dof.size(), p_qacc.size()));
+	const mjModel *m = world_state->m;
+	mjData *src = world_state->data_for_caller();
+	mjData *sd = world_state->scratch_data();
+	ERR_FAIL_NULL_V(sd, PackedFloat64Array());
+	mj_copyData(sd, m, src);
+	for (size_t i = 0; i < b->dof.size(); i++) {
+		if (b->dof[i] >= 0) {
+			sd->qacc[b->dof[i]] = p_qacc[(int64_t)i];
+		}
+	}
+	mj_inverse(m, sd);
+	return gather(sd->qfrc_inverse, b->dof);
+}
+
+// Generalized forces on this instance's dofs (MuJoCo's qfrc_applied), for the rest of the tick, like
+// apply_force; inside a controller, for the rest of the step.
+void MujocoModel3D::set_generalized_forces(const PackedFloat64Array &p_forces) {
+	InstanceBinding *b = get_binding();
+	ERR_FAIL_NULL(b);
+	if (!_check_runtime_write("set_generalized_forces")) {
+		return;
+	}
+	ERR_FAIL_COND_MSG((size_t)p_forces.size() != b->dof.size(), vformat("MujocoModel3D.set_generalized_forces: expected %d values, got %d.", (int64_t)b->dof.size(), p_forces.size()));
+	mjData *dd = world_state->data_for_caller();
+	for (size_t i = 0; i < b->dof.size(); i++) {
+		if (b->dof[i] >= 0) {
+			world_state->write_qfrc(dd, b->dof[i], p_forces[(int64_t)i]);
+		}
+	}
+}
+
+// The instance's center of mass (its bodies, mass-weighted), in Godot's world frame.
+Vector3 MujocoModel3D::get_center_of_mass() {
+	InstanceBinding *b = get_binding();
+	ERR_FAIL_NULL_V(b, Vector3());
+	const mjModel *m = world_state->m;
+	const mjData *dd = world_state->data_for_caller();
+	mjtNum sum[3] = { 0, 0, 0 }, mass = 0;
+	for (size_t k = 1; k < b->body.size(); k++) {
+		int wb = b->body[k];
+		if (wb > 0) {
+			mju_addToScl3(sum, dd->xipos + 3 * wb, m->body_mass[wb]);
+			mass += m->body_mass[wb];
+		}
+	}
+	if (mass <= 0) {
+		return Vector3();
+	}
+	mju_scl3(sum, sum, 1.0 / mass);
+	return vec_from_mj(sum);
+}
+
 void MujocoModel3D::reset(const String &p_keyframe) {
 	InstanceBinding *b = get_binding();
 	ERR_FAIL_NULL(b);
@@ -733,6 +831,13 @@ void MujocoModel3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("site", "name"), &MujocoModel3D::site);
 	ClassDB::bind_method(D_METHOD("sensor", "name"), &MujocoModel3D::sensor);
 	ClassDB::bind_method(D_METHOD("geom", "name"), &MujocoModel3D::geom);
+	ClassDB::bind_method(D_METHOD("equality", "name"), &MujocoModel3D::equality);
+	ClassDB::bind_method(D_METHOD("get_dof_count"), &MujocoModel3D::get_dof_count);
+	ClassDB::bind_method(D_METHOD("get_mass_matrix"), &MujocoModel3D::get_mass_matrix);
+	ClassDB::bind_method(D_METHOD("get_bias_forces"), &MujocoModel3D::get_bias_forces);
+	ClassDB::bind_method(D_METHOD("inverse_dynamics", "qacc"), &MujocoModel3D::inverse_dynamics);
+	ClassDB::bind_method(D_METHOD("set_generalized_forces", "forces"), &MujocoModel3D::set_generalized_forces);
+	ClassDB::bind_method(D_METHOD("get_center_of_mass"), &MujocoModel3D::get_center_of_mass);
 	ClassDB::bind_method(D_METHOD("get_qpos"), &MujocoModel3D::get_qpos);
 	ClassDB::bind_method(D_METHOD("set_qpos", "values"), &MujocoModel3D::set_qpos);
 	ClassDB::bind_method(D_METHOD("get_qvel"), &MujocoModel3D::get_qvel);

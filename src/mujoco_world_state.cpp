@@ -182,6 +182,17 @@ static void control_callback(const mjModel *m, mjData *d) {
 	}
 }
 
+mjData *MujocoWorldState::scratch_data() {
+	if (!m) {
+		return nullptr;
+	}
+	mjData *&sd = (g_stepping == this && g_step_data) ? scratch_step : scratch_main;
+	if (!sd) {
+		sd = mj_makeData(m);
+	}
+	return sd;
+}
+
 mjData *MujocoWorldState::data_for_caller() const {
 	return (g_stepping == this && g_step_data) ? g_step_data : d;
 }
@@ -259,6 +270,12 @@ void MujocoWorldState::free_server_objects() {
 
 void MujocoWorldState::_free_compiled(bool p_defer) {
 	wait_step();
+	for (mjData **sd : { &scratch_main, &scratch_step }) {
+		if (*sd) {
+			mj_deleteData(*sd);
+			*sd = nullptr;
+		}
+	}
 	write_log.clear();
 	state_dirty = false;
 	if (d_back) {
@@ -745,6 +762,11 @@ void MujocoWorldState::_prepare_compile() {
 	job.order.clear();
 	job.failed.clear();
 	job.culprits.clear();
+	job.equalities.clear();
+	for (const WorldEquality &we : world_equalities) {
+		job.equalities.push_back({ we.name, we.type, Object::cast_to<MujocoModel3D>(ObjectDB::get_instance(we.inst_a)),
+				Object::cast_to<MujocoModel3D>(ObjectDB::get_instance(we.inst_b)), we.body_a, we.body_b });
+	}
 	job.errors = String();
 	job.t0 = Time::get_singleton()->get_ticks_usec();
 	job.editor = Engine::get_singleton()->is_editor_hint();
@@ -1145,6 +1167,33 @@ void MujocoWorldState::_build_instances(CompileJob &p_job) {
 		mjsFrame *af = mjs_asFrame(att);
 		mju_copy3(af->pos, b.frame.pos);
 		mju_copy4(af->quat, b.frame.quat);
+	}
+	// World equalities, between bodies of the attached instances (inactive until activated).
+	for (const CompileJob::Equality &e : p_job.equalities) {
+		auto full_name = [&](MujocoModel3D *p_inst, const String &p_body, String &r_name) -> bool {
+			if (!p_inst) {
+				r_name = "world";
+				return true;
+			}
+			for (const InstanceBinding &b : p_job.bindings) {
+				if (b.node == p_inst && !b.plan_failed) {
+					r_name = b.prefix + p_body;
+					return true;
+				}
+			}
+			return false;
+		};
+		String n1, n2;
+		if (!full_name(e.inst_a, e.body_a, n1) || !full_name(e.inst_b, e.body_b, n2)) {
+			continue; // an instance isn't in this world (yet): the equality waits for it
+		}
+		mjsEquality *eq = mjs_addEquality(p_job.root, nullptr);
+		mjs_setName(eq->element, e.name.utf8().get_data());
+		eq->type = (mjtEq)e.type;
+		eq->objtype = mjOBJ_BODY;
+		mjs_setString(eq->name1, n1.utf8().get_data());
+		mjs_setString(eq->name2, n2.utf8().get_data());
+		eq->active = 0;
 	}
 	if (p_job.settings.arena_size > 0) {
 		p_job.root->memory = p_job.settings.arena_size;
@@ -1799,6 +1848,7 @@ void MujocoWorldState::_advance(int p_substeps) {
 	_drive_adopted();
 	// Applied forces act for one tick, like RigidBody3D.apply_force (SPEC §5.4).
 	mju_zero(d->xfrc_applied, 6 * m->nbody);
+	mju_zero(d->qfrc_applied, m->nv);
 	last_step_usec = (double)(Time::get_singleton()->get_ticks_usec() - t0);
 	last_substeps = p_substeps;
 	substeps_total += p_substeps;

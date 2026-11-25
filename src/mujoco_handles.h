@@ -6,6 +6,7 @@
 #include <mujoco/mujoco.h>
 
 #include <godot_cpp/classes/ref_counted.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_float64_array.hpp>
 #include <godot_cpp/variant/typed_array.hpp>
 
@@ -40,7 +41,7 @@ protected:
 		int id = -1; // world id
 		int ref_id = -1; // id in the instance's reference model
 	};
-	bool resolve(Resolved &r, bool p_error = true) const;
+	virtual bool resolve(Resolved &r, bool p_error = true) const;
 	bool resolve_for_write(Resolved &r) const;
 
 public:
@@ -75,6 +76,7 @@ public:
 	double get_mass() const;
 	double get_subtree_mass() const;
 	Vector3 get_inertia() const;
+	Dictionary get_jacobian(const Variant &p_point = Variant()) const;
 	void set_contact_monitor(bool p_enabled);
 	bool get_contact_monitor() const { return contact_monitor; }
 	// Internal: compare the current contacts with the last ones and emit the signals.
@@ -127,6 +129,7 @@ protected:
 
 public:
 	Transform3D get_global_transform() const;
+	Dictionary get_jacobian() const;
 };
 
 class MujocoSensor : public MujocoHandle {
@@ -157,6 +160,36 @@ public:
 	void set_collision_mask(int p_mask);
 };
 
+// An equality constraint (weld, connect, joint, tendon...) of a model, or one added to the world with
+// MujocoWorld.add_weld / add_connect (DECISIONS.md D60).
+class MujocoEquality : public MujocoHandle {
+	GDCLASS(MujocoEquality, MujocoHandle)
+
+	uint64_t world_scope = 0; // World3D object id, for equalities added to the world
+
+protected:
+	static void _bind_methods();
+
+public:
+	enum EqualityType {
+		TYPE_CONNECT = mjEQ_CONNECT,
+		TYPE_WELD = mjEQ_WELD,
+		TYPE_JOINT = mjEQ_JOINT,
+		TYPE_TENDON = mjEQ_TENDON,
+		TYPE_FLEX = mjEQ_FLEX,
+	};
+
+	void _setup_world(uint64_t p_world, const String &p_name);
+	bool resolve(Resolved &r, bool p_error = true) const override;
+	bool is_active() const;
+	void set_active(bool p_active);
+	void activate(bool p_hold_current_pose = true);
+	PackedFloat64Array get_data() const;
+	void set_data(const PackedFloat64Array &p_data);
+	int get_type() const;
+};
+
 } // namespace godot_mujoco
 
 VARIANT_ENUM_CAST(godot_mujoco::MujocoJoint::JointType);
+VARIANT_ENUM_CAST(godot_mujoco::MujocoEquality::EqualityType);

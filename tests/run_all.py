@@ -240,6 +240,12 @@ def main():
         sc[0].get("tick_median_us", 0) / 1000, sc[0].get("tick_p95_us", 0) / 1000, sc[0].get("tick_max_us", 0) / 1000,
         sc[1].get("tick_median_us", 0) / 1000, sc[1].get("tick_p95_us", 0) / 1000, sc[1].get("tick_max_us", 0) / 1000,
         sc[0].get("recompiles"), sc[0].get("couplings")))
+    dy = [run_test("dynamics", ["--threaded=" + t]) for t in ("0", "1")]
+    d0 = dy[0]
+    add("Jacobians, dynamics, computed torque, IK, welds", {"passed": all(x.get("passed") for x in dy)},
+        "Jacobian vs finite differences %.1e; inverse dynamics vs M a %.0e; computed-torque tracking %.1e rad; IK to %.1f mm; MJCF weld holds %.1f mm; world weld carries a box %.1f mm (threaded too)" % (
+            max(d0.get("jacobian_matches_fd") or [1]), d0.get("inverse_dynamics_linear_in_M", 1), d0.get("computed_torque_tracks", 1),
+            1000 * d0.get("ik_reaches_target", 1), 1000 * abs(d0.get("mjcf_weld_holds", 1)), 1000 * d0.get("world_weld_carries_box", 1)) if "computed_torque_tracks" in d0 else "")
     r = run_test("perturb")
     add("Mouse drag (MujocoPerturber), monitors", r, "box held at the cursor by %.2f N (weight 9.81), arm link pulled with %.0f N, Godot box lifted to %.2f m; monitors %s" % (
         r.get("force_close_to_weight", 0), (r.get("arm_pulled") or [0, 0])[1], r.get("godot_box_lifted", 0), r.get("monitors_registered")) if "force_close_to_weight" in r else "")

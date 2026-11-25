@@ -221,6 +221,13 @@ public:
 		// Instances whose spec doesn't compile on its own with the world's options, found after the
 		// combined compile failed (DECISIONS.md D57).
 		std::vector<std::pair<MujocoModel3D *, String>> culprits;
+		struct Equality {
+			String name;
+			int type;
+			MujocoModel3D *inst_a, *inst_b;
+			String body_a, body_b;
+		};
+		std::vector<Equality> equalities;
 		String errors, reason;
 		uint64_t t0 = 0;
 		bool editor = false;
@@ -294,6 +301,21 @@ public:
 	HashMap<ObjectID, Isolation> isolated;
 	String _options_key() const;
 	void _find_culprits(CompileJob &p_job);
+	// Equalities between bodies of different instances (MujocoWorld.add_weld / add_connect; DECISIONS.md
+	// D60): added to the world spec after the instances are attached, kept across recompiles.
+	struct WorldEquality {
+		String name; // world element name
+		int type = mjEQ_WELD;
+		ObjectID inst_a, inst_b; // null: the world body
+		String body_a, body_b; // instance-local body names
+	};
+	std::vector<WorldEquality> world_equalities;
+	int64_t world_equality_counter = 0;
+	// Scratch data for inverse dynamics, one per thread that may call it (main, stepping worker).
+	mjData *scratch_main = nullptr;
+	mjData *scratch_step = nullptr;
+	mjData *scratch_data();
+	void write_qfrc(mjData *p_data, int p_dof, double p_value);
 	double last_tick_delta = 0.0; // Godot's physics step of the current tick
 	bool in_threaded_prepare = false; // _threaded_tick: d is the simulation data (writes go to it)
 	Vector3 last_coupling_impulse; // sum of the impulses applied in the last tick (tests, debugging)
@@ -311,7 +333,7 @@ public:
 	mjData *d_back = nullptr;
 	std::thread step_thread;
 	struct WriteOp {
-		int kind; // 0: ctrl = v[0], 1: xfrc_applied += v[0..5]
+		int kind; // 0: ctrl = v[0], 1: xfrc_applied += v[0..5], 2: qfrc_applied = v[0]
 		int index;
 		mjtNum v[6];
 	};

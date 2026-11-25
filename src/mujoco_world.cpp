@@ -107,6 +107,55 @@ SETTER(threaded, bool, threaded, false)
 SETTER(coupling, int, coupling, true)
 SETTER(coupling_pool, const Dictionary &, coupling_pool, true)
 
+// Equalities between bodies of different instances (or a body and the world, with a null body),
+// which a single MJCF can't express: a weld holds two bodies at a relative pose, a connect at a
+// point. Added inactive; they take effect after the next recompile (in the background; the handle's
+// is_valid() turns true), then activate() holds the bodies where they are (DECISIONS.md D60).
+static Ref<MujocoEquality> add_world_equality(MujocoWorld *p_world, MujocoWorldState *s, int p_type, const Ref<MujocoBody> &p_a, const Ref<MujocoBody> &p_b) {
+	ERR_FAIL_NULL_V(s, Ref<MujocoEquality>());
+	ERR_FAIL_COND_V_MSG(p_a.is_null() && p_b.is_null(), Ref<MujocoEquality>(), "MujocoWorld: an equality needs at least one body.");
+	MujocoWorldState::WorldEquality we;
+	we.type = p_type;
+	if (p_a.is_valid()) {
+		ERR_FAIL_NULL_V_MSG(p_a->get_instance(), Ref<MujocoEquality>(), "MujocoWorld: the first body's instance was freed.");
+		we.inst_a = ObjectID(p_a->get_instance()->get_instance_id());
+		we.body_a = p_a->get_name();
+	}
+	if (p_b.is_valid()) {
+		ERR_FAIL_NULL_V_MSG(p_b->get_instance(), Ref<MujocoEquality>(), "MujocoWorld: the second body's instance was freed.");
+		we.inst_b = ObjectID(p_b->get_instance()->get_instance_id());
+		we.body_b = p_b->get_name();
+	}
+	we.name = vformat("__eq/%d", s->world_equality_counter++);
+	s->world_equalities.push_back(we);
+	s->mark_dirty("world equality added");
+	Ref<MujocoEquality> h;
+	h.instantiate();
+	h->_setup_world(s->world_id, we.name);
+	return h;
+}
+
+Ref<MujocoEquality> MujocoWorld::add_weld(const Ref<MujocoBody> &p_a, const Ref<MujocoBody> &p_b) {
+	return add_world_equality(this, _state(), mjEQ_WELD, p_a, p_b);
+}
+
+Ref<MujocoEquality> MujocoWorld::add_connect(const Ref<MujocoBody> &p_a, const Ref<MujocoBody> &p_b) {
+	return add_world_equality(this, _state(), mjEQ_CONNECT, p_a, p_b);
+}
+
+void MujocoWorld::remove_equality(const Ref<MujocoEquality> &p_equality) {
+	MujocoWorldState *s = _state();
+	ERR_FAIL_COND(!s || p_equality.is_null());
+	auto &v = s->world_equalities;
+	for (size_t i = 0; i < v.size(); i++) {
+		if (v[i].name == p_equality->get_name()) {
+			v.erase(v.begin() + i);
+			s->mark_dirty("world equality removed");
+			return;
+		}
+	}
+}
+
 bool MujocoWorld::adopt(Node *p_body) {
 	MujocoWorldState *s = _state();
 	ERR_FAIL_NULL_V(s, false);
@@ -260,6 +309,9 @@ void MujocoWorld::_bind_methods() {
 	BIND_PROP(coupling, INT, PROPERTY_HINT_ENUM, "Kinematic,Reaction")
 	BIND_PROP(coupling_pool, DICTIONARY, PROPERTY_HINT_NONE, "")
 	ClassDB::bind_method(D_METHOD("adopt", "body"), &MujocoWorld::adopt);
+	ClassDB::bind_method(D_METHOD("add_weld", "body_a", "body_b"), &MujocoWorld::add_weld);
+	ClassDB::bind_method(D_METHOD("add_connect", "body_a", "body_b"), &MujocoWorld::add_connect);
+	ClassDB::bind_method(D_METHOD("remove_equality", "equality"), &MujocoWorld::remove_equality);
 	ClassDB::bind_method(D_METHOD("release", "body"), &MujocoWorld::release);
 	ClassDB::bind_method(D_METHOD("get_adopted_bodies"), &MujocoWorld::get_adopted_bodies);
 	ClassDB::bind_method(D_METHOD("get_last_handover"), &MujocoWorld::get_last_handover);

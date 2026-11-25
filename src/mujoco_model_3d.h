@@ -22,6 +22,7 @@ class MujocoActuator;
 class MujocoSite;
 class MujocoSensor;
 class MujocoGeom;
+class MujocoEquality;
 
 class MujocoModel3D : public Node3D {
 	GDCLASS(MujocoModel3D, Node3D)
@@ -119,6 +120,7 @@ public:
 	Ref<MujocoSite> site(const String &p_name);
 	Ref<MujocoSensor> sensor(const String &p_name);
 	Ref<MujocoGeom> geom(const String &p_name);
+	Ref<MujocoEquality> equality(const String &p_name);
 
 	PackedFloat64Array get_qpos();
 	void set_qpos(const PackedFloat64Array &p_values);
@@ -127,6 +129,13 @@ public:
 	PackedFloat64Array get_ctrl();
 	void set_ctrl(const PackedFloat64Array &p_values);
 	PackedFloat64Array get_sensordata();
+	// Dynamics in the instance's dofs (DECISIONS.md D59).
+	int get_dof_count();
+	PackedFloat64Array get_mass_matrix();
+	PackedFloat64Array get_bias_forces();
+	PackedFloat64Array inverse_dynamics(const PackedFloat64Array &p_qacc);
+	void set_generalized_forces(const PackedFloat64Array &p_forces);
+	Vector3 get_center_of_mass();
 	void reset(const String &p_keyframe = String());
 	void teleport(const Transform3D &p_transform);
 	String get_full_name(const String &p_name);

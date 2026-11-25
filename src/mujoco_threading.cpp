@@ -51,6 +51,8 @@ void MujocoWorldState::_replay_log(mjData *dd) {
 	for (const WriteOp &op : write_log) {
 		if (op.kind == 0) {
 			dd->ctrl[op.index] = op.v[0];
+		} else if (op.kind == 2) {
+			dd->qfrc_applied[op.index] = op.v[0];
 		} else {
 			for (int k = 0; k < 6; k++) {
 				dd->xfrc_applied[6 * op.index + k] += op.v[k];
@@ -80,6 +82,14 @@ void MujocoWorldState::write_ctrl(mjData *p_data, int p_actuator, double p_value
 	p_data->ctrl[p_actuator] = p_value;
 	if (d_back && p_data == d) {
 		WriteOp op{ 0, p_actuator, { p_value, 0, 0, 0, 0, 0 } };
+		write_log.push_back(op);
+	}
+}
+
+void MujocoWorldState::write_qfrc(mjData *p_data, int p_dof, double p_value) {
+	p_data->qfrc_applied[p_dof] = p_value;
+	if (d_back && p_data == d) {
+		WriteOp op{ 2, p_dof, { p_value, 0, 0, 0, 0, 0 } };
 		write_log.push_back(op);
 	}
 }
@@ -151,6 +161,7 @@ void MujocoWorldState::_threaded_tick(double p_delta) {
 			mj_forward(m, d_back);
 		}
 		mju_zero(d_back->xfrc_applied, 6 * m->nbody);
+		mju_zero(d_back->qfrc_applied, m->nv);
 		last_step_usec = (double)(Time::get_singleton()->get_ticks_usec() - t0);
 	});
 }
