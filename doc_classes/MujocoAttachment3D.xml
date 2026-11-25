@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoAttachment3D" inherits="Node3D" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Follows a body or site of a MuJoCo model, like BoneAttachment3D.
+	</brief_description>
+	<description>
+		Its global transform is set every tick to the pose of the [member body] or [member site] of its nearest [MujocoModel3D] ancestor (with physics interpolation for rendering). Children follow along: put meshes, cameras, lights, gameplay nodes or [Area3D]s here, for example a camera on a robot's wrist or a marker at its tool tip.
+		A [MujocoModel3D] under an attachment is attached to that body in MuJoCo, which is how a gripper is mounted on an arm.
+		In the editor, attachments snap to the model's initial pose so scenes can be laid out without running. Moving the attachment in the editor changes [member offset_transform].
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="body" type="String" setter="set_body" getter="get_body" default="&quot;&quot;">
+			Name of the body to follow. Set either this or [member site].
+		</member>
+		<member name="offset" type="bool" setter="set_offset" getter="get_offset" default="true">
+			If [code]true[/code], [member offset_transform] is applied on top of the body or site pose.
+		</member>
+		<member name="offset_transform" type="Transform3D" setter="set_offset_transform" getter="get_offset_transform" default="Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)">
+			The attachment's pose relative to the body or site. Edited by moving the attachment in the editor.
+		</member>
+		<member name="site" type="String" setter="set_site" getter="get_site" default="&quot;&quot;">
+			Name of the site to follow. Set either this or [member body].
+		</member>
+	</members>
+</class>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoSpecTendon" inherits="MujocoSpecElement" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		A tendon in a MujocoModel's spec.
+	</brief_description>
+	<description>
+		A tendon: a length defined by joints or by a path through sites. Fields are properties named as in MuJoCo's [code]mjsTendon[/code] struct (see [method MujocoSpecElement.get_field_names]).
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

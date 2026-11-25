@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoConvexDecomposition" inherits="RefCounted" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Splits concave collision meshes into convex pieces for MuJoCo.
+	</brief_description>
+	<description>
+		MuJoCo collides meshes as their convex hull, so a [ConcavePolygonShape3D] (a trimesh, such as level geometry) can't be represented and is skipped. These helpers replace it with several [ConvexPolygonShape3D]s using Godot's V-HACD; the same pieces serve Godot physics and MuJoCo.
+		The editor's MuJoCo menu (Project → Tools) runs [method decompose_tree] on the selected nodes as one undoable action, and Godot's 3D scene importer has the option [code]mujoco/decompose_concave_collision[/code]. Decompose in the editor so nothing is computed at runtime. Thin geometry may come out slightly thicker.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="decompose" qualifiers="static">
+			<return type="ConvexPolygonShape3D[]" />
+			<param index="0" name="shape" type="ConcavePolygonShape3D" />
+			<param index="1" name="settings" type="MeshConvexDecompositionSettings" default="null" />
+			<description>
+				Returns convex pieces approximating [param shape]. Without [param settings], allows up to 32 pieces with a strict concavity (Godot's own defaults produce a single hull).
+			</description>
+		</method>
+		<method name="decompose_collision_shape" qualifiers="static">
+			<return type="int" />
+			<param index="0" name="node" type="CollisionShape3D" />
+			<param index="1" name="settings" type="MeshConvexDecompositionSettings" default="null" />
+			<description>
+				Replaces the concave shape of [param node] with convex pieces: the node keeps the first piece and gets siblings for the others. Returns the number of pieces.
+			</description>
+		</method>
+		<method name="decompose_tree" qualifiers="static">
+			<return type="int" />
+			<param index="0" name="root" type="Node" />
+			<param index="1" name="settings" type="MeshConvexDecompositionSettings" default="null" />
+			<description>
+				Decomposes every [CollisionShape3D] with a concave shape under [param root]. Returns the number of shapes replaced.
+			</description>
+		</method>
+	</methods>
+</class>

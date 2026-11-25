@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoSpecElement" inherits="RefCounted" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		An element of a MujocoModel's MuJoCo spec, for building and editing models in code.
+	</brief_description>
+	<description>
+		Returned by [MujocoModel] and [MujocoSpecBody] methods. Every field of MuJoCo's [code]mjs*[/code] structs is available as a property with MuJoCo's field name, or through [method get_field] and [method set_field]: [code]geom.size = Vector3(0.1, 0.1, 0.1)[/code], [code]joint.set_field("damping", 2.0)[/code]. Quaternions use MuJoCo's (w, x, y, z) order in [Array]s, or a [Quaternion]. Coordinates are MuJoCo's (Z up), in the parent body's frame.
+		Editing an element marks the model's instances for recompile.
+		[codeblock]
+		var m := MujocoModel.new()
+		var b := m.get_world_body().add_body("box")
+		b.pos = Vector3(0, 0, 1)
+		b.add_free_joint()
+		var g := b.add_geom()
+		g.type = 6 # mjGEOM_BOX
+		g.size = Vector3(0.1, 0.1, 0.1)
+		[/codeblock]
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_field" qualifiers="const">
+			<return type="Variant" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the value of the field [param name].
+			</description>
+		</method>
+		<method name="get_field_names" qualifiers="const">
+			<return type="PackedStringArray" />
+			<description>
+				Returns the names of the element's fields.
+			</description>
+		</method>
+		<method name="get_kind" qualifiers="const">
+			<return type="String" />
+			<description>
+				Returns the element's MuJoCo object type name ([code]"body"[/code], [code]"geom"[/code], ...).
+			</description>
+		</method>
+		<method name="get_model" qualifiers="const">
+			<return type="MujocoModel" />
+			<description>
+				Returns the model the element belongs to.
+			</description>
+		</method>
+		<method name="is_valid" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]false[/code] after the element was removed or its model reloaded.
+			</description>
+		</method>
+		<method name="remove">
+			<return type="void" />
+			<description>
+				Removes the element (and, for a body, its subtree) from the model.
+			</description>
+		</method>
+		<method name="set_field">
+			<return type="void" />
+			<param index="0" name="name" type="String" />
+			<param index="1" name="value" type="Variant" />
+			<description>
+				Sets the field [param name] to [param value]. Prints an error naming the field if the value doesn't fit.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="name" type="String" setter="set_name" getter="get_name">
+			The element's name. Renaming fails if another element of the same kind has the name.
+		</member>
+	</members>
+</class>

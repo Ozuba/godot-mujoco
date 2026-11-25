@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoJoint" inherits="MujocoHandle" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Handle to a MuJoCo joint.
+	</brief_description>
+	<description>
+		Returned by [method MujocoModel3D.joint]. Value types depend on [member type]: hinge and slide joints use [float] (radians or metres); ball joints use a [Quaternion] position and a [Vector3] angular velocity in the joint's local frame; free joints use a global [Transform3D] position and [code][linear, angular][/code] velocity.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="dof_address" type="int" setter="" getter="get_dof_address">
+			Index of the joint's first degree of freedom in [method MujocoModel3D.get_qvel].
+		</member>
+		<member name="force" type="Variant" setter="" getter="get_force">
+			Actuator force at the joint (read-only). Same value type as [member velocity].
+		</member>
+		<member name="limits" type="Vector2" setter="" getter="get_limits">
+			Joint range ([code]x[/code] = min, [code]y[/code] = max), or [code](0, 0)[/code] if unlimited.
+		</member>
+		<member name="position" type="Variant" setter="set_position" getter="get_position">
+			Joint position. Writing it teleports the joint.
+		</member>
+		<member name="qpos_address" type="int" setter="" getter="get_qpos_address">
+			Index of the joint's first position value in [method MujocoModel3D.get_qpos].
+		</member>
+		<member name="type" type="int" setter="" getter="get_type">
+			The joint type.
+		</member>
+		<member name="velocity" type="Variant" setter="set_velocity" getter="get_velocity">
+			Joint velocity. Writable.
+		</member>
+	</members>
+	<constants>
+		<constant name="TYPE_FREE" value="0" enum="JointType">
+			Six degrees of freedom: a floating body.
+		</constant>
+		<constant name="TYPE_BALL" value="1" enum="JointType">
+			Three rotational degrees of freedom.
+		</constant>
+		<constant name="TYPE_SLIDE" value="2" enum="JointType">
+			One translational degree of freedom (prismatic).
+		</constant>
+		<constant name="TYPE_HINGE" value="3" enum="JointType">
+			One rotational degree of freedom (revolute).
+		</constant>
+	</constants>
+</class>

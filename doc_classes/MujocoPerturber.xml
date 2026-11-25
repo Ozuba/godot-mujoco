@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoPerturber" inherits="Node" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Drag MuJoCo bodies and Godot rigid bodies with the mouse.
+	</brief_description>
+	<description>
+		Like the perturbation in MuJoCo's viewer: hold the [member modifier] key and drag with [member button] to pull a body by the clicked point with a critically damped spring. The mouse wheel moves the drag plane nearer or farther. Works on MuJoCo bodies and, if [member grab_godot_bodies] is on, on Godot [RigidBody3D]s.
+		Add one anywhere in the scene. The pull force is limited to [member max_acceleration] times the body's mass, so heavy robots aren't flung around. Can also be driven from code with [method grab_at], [method drag_to] and [method release].
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="drag_to">
+			<return type="void" />
+			<param index="0" name="screen_position" type="Vector2" />
+			<description>
+				Moves the drag target to the point under [param screen_position] on the drag plane.
+			</description>
+		</method>
+		<method name="get_drag_force" qualifiers="const">
+			<return type="Vector3" />
+			<description>
+				Returns the force currently applied to the grabbed body.
+			</description>
+		</method>
+		<method name="get_drag_target" qualifiers="const">
+			<return type="Vector3" />
+			<description>
+				Returns the point the grabbed point is pulled towards, in global coordinates.
+			</description>
+		</method>
+		<method name="get_grabbed" qualifiers="const">
+			<return type="Variant" />
+			<description>
+				Returns the grabbed body: a [MujocoBody] handle, a [RigidBody3D], or [code]null[/code].
+			</description>
+		</method>
+		<method name="grab_at">
+			<return type="bool" />
+			<param index="0" name="screen_position" type="Vector2" />
+			<description>
+				Grabs the body under [param screen_position] (viewport coordinates) at the hit point. Returns [code]true[/code] if something was grabbed.
+			</description>
+		</method>
+		<method name="is_dragging" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] while a body is grabbed.
+			</description>
+		</method>
+		<method name="push_plane">
+			<return type="void" />
+			<param index="0" name="distance" type="float" />
+			<description>
+				Moves the drag plane [param distance] metres away from the camera (negative: nearer).
+			</description>
+		</method>
+		<method name="release">
+			<return type="void" />
+			<description>
+				Lets go of the grabbed body.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="button" type="int" setter="set_button" getter="get_button" enum="MouseButton" default="1">
+			Mouse button that grabs.
+		</member>
+		<member name="camera_path" type="NodePath" setter="set_camera_path" getter="get_camera_path" default="NodePath(&quot;&quot;)">
+			Camera used for picking. Empty: the viewport's current camera.
+		</member>
+		<member name="damping_ratio" type="float" setter="set_damping_ratio" getter="get_damping_ratio" default="1.0">
+			Damping ratio of the drag spring; [code]1[/code] is critically damped.
+		</member>
+		<member name="enabled" type="bool" setter="set_enabled" getter="is_enabled" default="true">
+			If [code]false[/code], mouse input is ignored.
+		</member>
+		<member name="frequency" type="float" setter="set_frequency" getter="get_frequency" default="2.5">
+			Natural frequency of the drag spring: how fast the grabbed point follows the cursor.
+		</member>
+		<member name="grab_godot_bodies" type="bool" setter="set_grab_godot_bodies" getter="get_grab_godot_bodies" default="true">
+			If [code]true[/code], Godot [RigidBody3D]s can be grabbed too.
+		</member>
+		<member name="max_acceleration" type="float" setter="set_max_acceleration" getter="get_max_acceleration" default="60.0">
+			Limit of the pull force, as an acceleration times the grabbed body's mass.
+		</member>
+		<member name="modifier" type="int" setter="set_modifier" getter="get_modifier" enum="MujocoPerturber.Modifier" default="0">
+			Key held to grab.
+		</member>
+		<member name="show_line" type="bool" setter="set_show_line" getter="get_show_line" default="true">
+			If [code]true[/code], a line is drawn from the grabbed point to the target.
+		</member>
+	</members>
+	<signals>
+		<signal name="grabbed">
+			<param index="0" name="body" type="Object" />
+			<description>
+				Emitted when [param body] is grabbed ([MujocoBody] or [RigidBody3D]).
+			</description>
+		</signal>
+		<signal name="released">
+			<param index="0" name="body" type="Object" />
+			<description>
+				Emitted when [param body] is let go.
+			</description>
+		</signal>
+	</signals>
+	<constants>
+		<constant name="MODIFIER_CTRL" value="0" enum="Modifier">
+			Hold Ctrl to grab.
+		</constant>
+		<constant name="MODIFIER_SHIFT" value="1" enum="Modifier">
+			Hold Shift to grab.
+		</constant>
+		<constant name="MODIFIER_ALT" value="2" enum="Modifier">
+			Hold Alt to grab.
+		</constant>
+		<constant name="MODIFIER_NONE" value="3" enum="Modifier">
+			No key needed.
+		</constant>
+	</constants>
+</class>

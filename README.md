@@ -107,6 +107,11 @@ $GODOT --headless --path . --fixed-fps 60 res://main.tscn -- --test=pendulum
 
 ## Using it
 
+Every class is documented in the editor's help (F1, or Ctrl+click a class name in the script editor). The sources are
+`doc_classes/*.xml`; after changing the API, regenerate them with
+`cd tests/project && $GODOT --headless --path . --doctool ../.. --gdextension-docs` (existing text is kept) and fill in
+what `tools/check_docs.py` reports.
+
 ```gdscript
 var arm := MujocoModel3D.new()
 arm.model = load("res://robots/panda/scene.mjcf")   # imported MujocoModel

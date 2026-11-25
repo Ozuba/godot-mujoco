@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoSite" inherits="MujocoHandle" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Handle to a MuJoCo site.
+	</brief_description>
+	<description>
+		Returned by [method MujocoModel3D.site]. Sites are named frames on bodies, used for tool tips, sensor mounts and attachment points.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_jacobian" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Returns the Jacobian of the site, as [method MujocoBody.get_jacobian] does for a point: [code]{"linear", "angular", "columns"}[/code].
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="global_transform" type="Transform3D" setter="" getter="get_global_transform">
+			The site's global transform.
+		</member>
+	</members>
+</class>

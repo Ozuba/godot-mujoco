@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoSpecFrame" inherits="MujocoSpecElement" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		A coordinate frame grouping children of a body in a MujocoModel's spec.
+	</brief_description>
+	<description>
+		A coordinate frame grouping children of a body (MJCF [code]&lt;frame&gt;[/code]). Also returned by [method MujocoModel.attach]. Fields are properties named as in MuJoCo's [code]mjsFrame[/code] struct (see [method MujocoSpecElement.get_field_names]).
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

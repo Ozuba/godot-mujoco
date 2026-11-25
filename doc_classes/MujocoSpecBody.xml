@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoSpecBody" inherits="MujocoSpecElement" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		A body in a MujocoModel's spec.
+	</brief_description>
+	<description>
+		A body of the model's kinematic tree. Children (bodies, joints, geoms, sites, cameras, lights, frames) are added with the [code]add_*[/code] methods. Fields are properties named as in MuJoCo's [code]mjsBody[/code] struct (see [method MujocoSpecElement.get_field_names]).
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="add_body">
+			<return type="MujocoSpecBody" />
+			<param index="0" name="name" type="String" default="&quot;&quot;" />
+			<description>
+				Adds a child body and returns it.
+			</description>
+		</method>
+		<method name="add_camera">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" default="&quot;&quot;" />
+			<description>
+				Adds a camera to the body and returns it.
+			</description>
+		</method>
+		<method name="add_frame">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" default="&quot;&quot;" />
+			<description>
+				Adds a coordinate frame to the body and returns it (MJCF [code]&lt;frame&gt;[/code]).
+			</description>
+		</method>
+		<method name="add_free_joint">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" default="&quot;&quot;" />
+			<description>
+				Adds a free joint, making the body float (only valid on children of the world body).
+			</description>
+		</method>
+		<method name="add_geom">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" default="&quot;&quot;" />
+			<description>
+				Adds a geom (a collision and visual shape) to the body and returns it.
+			</description>
+		</method>
+		<method name="add_joint">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" default="&quot;&quot;" />
+			<description>
+				Adds a joint connecting the body to its parent and returns it. Set its [code]type[/code] and [code]axis[/code].
+			</description>
+		</method>
+		<method name="add_light">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" default="&quot;&quot;" />
+			<description>
+				Adds a light to the body and returns it.
+			</description>
+		</method>
+		<method name="add_site">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" default="&quot;&quot;" />
+			<description>
+				Adds a site to the body and returns it.
+			</description>
+		</method>
+		<method name="get_bodies" qualifiers="const">
+			<return type="MujocoSpecElement[]" />
+			<description>
+				Returns the body's direct child bodies.
+			</description>
+		</method>
+		<method name="get_geoms" qualifiers="const">
+			<return type="MujocoSpecElement[]" />
+			<description>
+				Returns the body's geoms.
+			</description>
+		</method>
+		<method name="get_joints" qualifiers="const">
+			<return type="MujocoSpecElement[]" />
+			<description>
+				Returns the body's joints.
+			</description>
+		</method>
+		<method name="get_parent" qualifiers="const">
+			<return type="MujocoSpecBody" />
+			<description>
+				Returns the parent body, or [code]null[/code] for the world body.
+			</description>
+		</method>
+		<method name="get_sites" qualifiers="const">
+			<return type="MujocoSpecElement[]" />
+			<description>
+				Returns the body's sites.
+			</description>
+		</method>
+	</methods>
+</class>

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoHandle" inherits="RefCounted" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Base class of handles to elements of a running MuJoCo model.
+	</brief_description>
+	<description>
+		Handles are lightweight objects returned by [MujocoModel3D] ([method MujocoModel3D.body], [method MujocoModel3D.joint], ...). Each element has one handle object, so signals connected to it stay connected. Handles survive recompiles; [method is_valid] turns [code]false[/code] if the element is gone (for example its instance was freed). Using an invalid handle prints an error and returns defaults.
+		Handles can be used on the main thread, the physics thread and inside [method MujocoController._substep]. In the editor they are read-only.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="is_valid" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if the element exists in the compiled world. A handle obtained before its instance compiled becomes valid after the compile.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="instance" type="MujocoModel3D" setter="" getter="get_instance">
+			The [MujocoModel3D] the element belongs to, or [code]null[/code] for world-level elements.
+		</member>
+		<member name="name" type="String" setter="" getter="get_name">
+			The element's name in its model, without instance prefix.
+		</member>
+	</members>
+</class>

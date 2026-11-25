@@ -9,6 +9,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 GODOT_VERSION="4.7.1-stable"
 thirdparty/fetch.sh
+python3 tools/check_docs.py
 tools/build.sh all
 if [ -z "${GODOT:-}" ]; then
   mkdir -p .ci

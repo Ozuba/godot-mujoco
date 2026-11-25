@@ -36,6 +36,13 @@ target_link_libraries(godot_mujoco PRIVATE godot::cpp mujoco)
 target_compile_definitions(godot_mujoco PRIVATE GM_MUJOCO_VERSION="${MUJOCO_VERSION}")
 target_compile_options(godot_mujoco PRIVATE -Wall -Wno-unused-parameter $<$<BOOL:${GM_DEBUG_INFO}>:-g>)
 
+# Class reference shown in the editor's help (F1), compiled into the library the editor loads.
+# Release exports have no editor, so they leave it out. tools/check_docs.py keeps it complete.
+if(NOT GODOTCPP_TARGET STREQUAL "template_release")
+  file(GLOB GM_DOC_XML CONFIGURE_DEPENDS doc_classes/*.xml)
+  target_doc_sources(godot_mujoco "${GM_DOC_XML}")
+endif()
+
 set(ADDON_BIN "${CMAKE_CURRENT_SOURCE_DIR}/addons/godot_mujoco/bin")
 set_target_properties(godot_mujoco PROPERTIES
   OUTPUT_NAME "godot_mujoco.linux.${GODOTCPP_TARGET}.x86_64"

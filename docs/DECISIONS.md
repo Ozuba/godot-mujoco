@@ -750,3 +750,11 @@ Reported: some balls spawned in the demo fell through the floor. `tests/floor_es
   contact. Impulses and placement now happen only when the spare touched a MuJoCo body or MuJoCo static geom.
 Measured with Jolt: no ball through the floor in 12 runs of 149 (both throwing styles, several seeds, 0.2 m floor
 without CCD).
+
+### D62. Class reference in the editor
+Every registered class, method, property, signal and constant has a description in `doc_classes/*.xml`, Godot's own
+class-reference format, compiled into the editor library with godot-cpp's `target_doc_sources` so it appears in the
+editor's help like built-in classes. The skeletons come from `--doctool --gdextension-docs`, which keeps existing text
+when re-run after API changes; `tools/check_docs.py` (run by `tools/ci.sh`) fails on anything undocumented. The
+release library leaves the docs out: exported games have no editor. Internal classes (`MujocoServer`, the editor
+plugins) aren't exposed to users and have no page.

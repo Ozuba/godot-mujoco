@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoActuator" inherits="MujocoHandle" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Handle to a MuJoCo actuator.
+	</brief_description>
+	<description>
+		Returned by [method MujocoModel3D.actuator]. [member control] is the actuator's input: a torque for a motor, a target position for a position servo, and so on, as the model defines it.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="control" type="float" setter="set_control" getter="get_control">
+			The control input applied from the next substep. Clamped to [member control_range] by MuJoCo if the actuator is control-limited.
+		</member>
+		<member name="control_range" type="Vector2" setter="" getter="get_control_range">
+			The actuator's control range ([code]x[/code] = min, [code]y[/code] = max).
+		</member>
+		<member name="force" type="float" setter="" getter="get_force">
+			The force or torque the actuator currently produces (read-only).
+		</member>
+	</members>
+</class>

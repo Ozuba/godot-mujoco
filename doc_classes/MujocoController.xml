@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoController" inherits="Node" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Runs control code between MuJoCo substeps.
+	</brief_description>
+	<description>
+		Add as a child of a [MujocoModel3D] and override [method _substep]. Robot controllers usually need 500–1000 Hz rather than the 60 Hz physics tick; [method _substep] is called once per MuJoCo substep, after positions and velocities are computed and before integration, so reads and writes act on that exact substep.
+		[codeblock]
+		extends MujocoController
+
+		func _substep(model: MujocoModel3D, dt: float) -&gt; void:
+		    var j := model.joint("elbow")
+		    model.actuator("elbow_motor").control = 50.0 * (1.0 - j.position) - 2.0 * j.velocity
+		[/codeblock]
+		Inside [method _substep], use only the model's handles and arrays; don't touch the scene tree. MuJoCo's own position and velocity actuators need no controller and are cheaper.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="_substep" qualifiers="virtual">
+			<return type="void" />
+			<param index="0" name="model" type="MujocoModel3D" />
+			<param index="1" name="dt" type="float" />
+			<description>
+				Called once per MuJoCo substep with the controlled [param model] and the substep length [param dt]. Runs on the physics thread, or on MuJoCo's worker thread when [member MujocoWorld.threaded] is on and [member thread_safe] is set.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="thread_safe" type="bool" setter="set_thread_safe" getter="get_thread_safe" default="false">
+			Promise that [method _substep] only uses its model's handles and arrays. Required for [member MujocoWorld.threaded]; otherwise the world steps on the physics thread and warns.
+		</member>
+	</members>
+</class>

@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoEquality" inherits="MujocoHandle" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Handle to an equality constraint: welds, connects and joint couplings.
+	</brief_description>
+	<description>
+		Returned by [method MujocoModel3D.equality] for constraints defined in a model, or by [method MujocoWorld.add_weld] and [method MujocoWorld.add_connect] for constraints between any two bodies. Turning constraints on and off at runtime is the usual way to attach a grasped object rigidly to a gripper.
+		[codeblock]
+		var hold := crate_model.equality("hold")
+		hold.activate()      # hold the crate where it is now
+		hold.active = false  # let it go
+		[/codeblock]
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="activate">
+			<return type="void" />
+			<param index="0" name="hold_current_pose" type="bool" default="true" />
+			<description>
+				Turns the constraint on. If [param hold_current_pose] is [code]true[/code] (weld and connect constraints), the bodies are held at their current relative pose instead of the one the model defines, so nothing jumps.
+			</description>
+		</method>
+		<method name="get_type" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the constraint type.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="active" type="bool" setter="set_active" getter="is_active">
+			If [code]true[/code], the constraint is enforced. Setting it keeps the model's anchor; see [method activate].
+		</member>
+		<member name="data" type="PackedFloat64Array" setter="set_data" getter="get_data">
+			MuJoCo's [code]eq_data[/code] of the constraint (anchor, relative pose, polynomial coefficients and torque scale, depending on the type).
+		</member>
+	</members>
+	<constants>
+		<constant name="TYPE_CONNECT" value="0" enum="EqualityType">
+			Connects two bodies at a point (a ball joint).
+		</constant>
+		<constant name="TYPE_WELD" value="1" enum="EqualityType">
+			Fixes two bodies' relative pose.
+		</constant>
+		<constant name="TYPE_JOINT" value="2" enum="EqualityType">
+			Couples two joints with a polynomial.
+		</constant>
+		<constant name="TYPE_TENDON" value="3" enum="EqualityType">
+			Couples two tendons with a polynomial.
+		</constant>
+		<constant name="TYPE_FLEX" value="4" enum="EqualityType">
+			Constrains a flex's edge lengths.
+		</constant>
+	</constants>
+</class>

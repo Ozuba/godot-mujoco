@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoSpecSite" inherits="MujocoSpecElement" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		A site in a MujocoModel's spec.
+	</brief_description>
+	<description>
+		A site: a named frame on a body, for tool tips, sensors and attachments. Fields are properties named as in MuJoCo's [code]mjsSite[/code] struct (see [method MujocoSpecElement.get_field_names]).
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

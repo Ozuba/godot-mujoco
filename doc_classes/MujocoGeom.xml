@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoGeom" inherits="MujocoHandle" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Handle to a MuJoCo geom.
+	</brief_description>
+	<description>
+		Returned by [method MujocoModel3D.geom]. Geoms are the shapes bodies collide with and are drawn with. Friction and collision bits can be changed at runtime without recompiling.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="collision_layer" type="int" setter="set_collision_layer" getter="get_collision_layer">
+			The geom's MuJoCo [code]contype[/code]: the same as a Godot collision layer. Writable.
+		</member>
+		<member name="collision_mask" type="int" setter="set_collision_mask" getter="get_collision_mask">
+			The geom's MuJoCo [code]conaffinity[/code]: the same as a Godot collision mask. Writable.
+		</member>
+		<member name="friction" type="Vector3" setter="set_friction" getter="get_friction">
+			Sliding, torsional and rolling friction. Writable.
+		</member>
+		<member name="global_transform" type="Transform3D" setter="" getter="get_global_transform">
+			The geom's global transform.
+		</member>
+		<member name="size" type="Vector3" setter="" getter="get_size">
+			MuJoCo's geom size parameters (meaning depends on the type: half-extents for a box, radius for a sphere, radius and half-length for a capsule or cylinder).
+		</member>
+	</members>
+</class>

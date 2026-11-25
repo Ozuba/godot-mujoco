@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoSpecEquality" inherits="MujocoSpecElement" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		An equality constraint in a MujocoModel's spec.
+	</brief_description>
+	<description>
+		An equality constraint (weld, connect, joint, tendon or flex coupling). At runtime, switch it with [method MujocoModel3D.equality]. Fields are properties named as in MuJoCo's [code]mjsEquality[/code] struct (see [method MujocoSpecElement.get_field_names]).
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

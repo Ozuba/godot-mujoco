@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoSpecActuator" inherits="MujocoSpecElement" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		An actuator in a MujocoModel's spec.
+	</brief_description>
+	<description>
+		An actuator: what drives a joint, tendon or site. The [code]set_to_*[/code] methods configure gains and biases like MJCF's shortcut elements ([code]&lt;motor&gt;[/code], [code]&lt;position&gt;[/code], ...). Fields are properties named as in MuJoCo's [code]mjsActuator[/code] struct (see [method MujocoSpecElement.get_field_names]).
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="set_to_damper">
+			<return type="void" />
+			<param index="0" name="kv" type="float" />
+			<description>
+				Makes it a damper with damping [param kv] (MJCF [code]&lt;damper&gt;[/code]).
+			</description>
+		</method>
+		<method name="set_to_motor">
+			<return type="void" />
+			<description>
+				Makes it a direct force or torque motor (MJCF [code]&lt;motor&gt;[/code]).
+			</description>
+		</method>
+		<method name="set_to_position">
+			<return type="void" />
+			<param index="0" name="kp" type="float" />
+			<param index="1" name="kv" type="float" default="0.0" />
+			<description>
+				Makes it a position servo with stiffness [param kp] and damping [param kv] (MJCF [code]&lt;position&gt;[/code]).
+			</description>
+		</method>
+		<method name="set_to_velocity">
+			<return type="void" />
+			<param index="0" name="kv" type="float" />
+			<description>
+				Makes it a velocity servo with gain [param kv] (MJCF [code]&lt;velocity&gt;[/code]).
+			</description>
+		</method>
+	</methods>
+</class>

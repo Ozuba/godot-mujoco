@@ -1,0 +1,307 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoWorld" inherits="Node" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Settings and control of the MuJoCo world of a World3D.
+	</brief_description>
+	<description>
+		Optional: a [World3D] with [MujocoModel3D]s has a MuJoCo world whether or not this node exists; without one, it uses the Project Settings under [code]physics/mujoco/[/code]. At most one [MujocoWorld] per [World3D].
+		MuJoCo steps on [signal SceneTree.physics_frame], before any node's [code]_physics_process[/code], with a fixed [member timestep] independent of the tick rate (8 or 9 substeps per 60 Hz tick by default).
+		[b]Interaction with Godot physics[/b] is automatic:
+		- MuJoCo bodies get [i]proxies[/i] in Godot physics (kinematic bodies), so Godot bodies collide with robots and queries see them ([member proxies]).
+		- Moving Godot bodies get [i]mirrors[/i] in MuJoCo, so robots collide with them ([member mirror_layers]). Dynamic [RigidBody3D]s are additionally coupled so both bodies react with their real masses ([member coupling]).
+		- [StaticBody3D] collision shapes become MuJoCo static geoms ([member share_static_geometry]).
+		- [RigidBody3D]s inside a robot's [member MujocoModel3D.interaction_radius] are [i]adopted[/i]: simulated by MuJoCo itself, for grasping and exact contact.
+		Structural changes (adding a robot, a static body) recompile the world on a worker thread without a frame hitch; numeric changes apply immediately.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="add_connect">
+			<return type="MujocoEquality" />
+			<param index="0" name="body_a" type="MujocoBody" />
+			<param index="1" name="body_b" type="MujocoBody" />
+			<description>
+				Adds a connect (ball-joint) equality constraint between [param body_a] and [param body_b], at [param body_a]'s current origin, and returns its handle. Recompiles the world once; the constraint is usable when [method MujocoHandle.is_valid] becomes true, and starts inactive: call [method MujocoEquality.activate].
+			</description>
+		</method>
+		<method name="add_weld">
+			<return type="MujocoEquality" />
+			<param index="0" name="body_a" type="MujocoBody" />
+			<param index="1" name="body_b" type="MujocoBody" />
+			<description>
+				Adds a weld equality constraint between [param body_a] and [param body_b] (they can belong to different instances, for example a gripper and an object) and returns its handle. Recompiles the world once; the constraint starts inactive. [method MujocoEquality.activate] holds the bodies at their current relative pose.
+			[codeblock]
+			weld = world.add_weld(arm.body("hand"), box.body("box"))
+			# later, once weld.is_valid():
+			weld.activate()
+			[/codeblock]
+			</description>
+		</method>
+		<method name="adopt">
+			<return type="bool" />
+			<param index="0" name="body" type="Node" />
+			<description>
+				Hands the Godot [RigidBody3D] [param body] over to MuJoCo now, regardless of interaction volumes. Returns [code]false[/code] if it can't be adopted (no free spare of its shape, policy [code]"never"[/code], or no instance with [member MujocoModel3D.interaction_radius] above zero, which is what compiles adoption spares into the world).
+			</description>
+		</method>
+		<method name="get_adopted_bodies" qualifiers="const">
+			<return type="Array" />
+			<description>
+				Returns the Godot bodies currently simulated by MuJoCo.
+			</description>
+		</method>
+		<method name="get_contact_pairs" qualifiers="const">
+			<return type="Array" />
+			<description>
+				Returns every current MuJoCo contact as a [Dictionary] with [code]geom1[/code], [code]geom2[/code], [code]body1[/code], [code]body2[/code] (names in the compiled world) and [code]dist[/code] (negative when penetrating). For debugging.
+			</description>
+		</method>
+		<method name="get_last_handover" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Returns details of the last adoption or release: [code]direction[/code] ([code]"godot_to_mujoco"[/code] or [code]"mujoco_to_godot"[/code]), [code]body[/code], [code]linear_momentum[/code], and the relative momentum errors [code]linear_rel_error[/code] and [code]angular_rel_error[/code].
+			</description>
+		</method>
+		<method name="get_sim_time" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns MuJoCo's simulated time in seconds, independent of wall time.
+			</description>
+		</method>
+		<method name="get_stats" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+				Returns counters and timings, among them: [code]tick_time_usec[/code], [code]step_time_usec[/code], [code]sync_time_usec[/code], [code]substeps[/code], [code]contacts[/code], [code]solver_iterations[/code], [code]recompiles[/code], [code]background_compiles[/code], [code]compiling[/code], [code]compile_time_msec[/code], [code]instances[/code], [code]proxies[/code], [code]mirrors[/code], [code]mirror_pool_free[/code], [code]adopted[/code], [code]adoptions[/code], [code]releases[/code], [code]adoption_slots_free[/code], [code]coupled[/code], [code]couplings[/code], [code]shared_static_geoms[/code], [code]sim_time[/code] and [code]last_error[/code]. The main values are also shown in the debugger's Monitors tab under [i]MuJoCo[/i].
+			</description>
+		</method>
+		<method name="load_state">
+			<return type="int" enum="Error" />
+			<param index="0" name="state" type="PackedByteArray" />
+			<description>
+				Restores a state saved by [method save_state]. Only valid for the same compiled world; returns an error otherwise. Runtime only.
+			</description>
+		</method>
+		<method name="release">
+			<return type="void" />
+			<param index="0" name="body" type="Node" />
+			<description>
+				Hands the adopted [param body] back to Godot physics now, with its MuJoCo velocities.
+			</description>
+		</method>
+		<method name="remove_equality">
+			<return type="void" />
+			<param index="0" name="equality" type="MujocoEquality" />
+			<description>
+				Removes a constraint made with [method add_weld] or [method add_connect] (one recompile).
+			</description>
+		</method>
+		<method name="reset">
+			<return type="void" />
+			<description>
+				Resets every instance to its initial state and releases adopted bodies. Runtime only.
+			</description>
+		</method>
+		<method name="save_mjcf">
+			<return type="int" enum="Error" />
+			<param index="0" name="path" type="String" />
+			<description>
+				Writes the whole compiled world (all instances, shared static geometry and mirrors) as MJCF to [param path], with the models' files next to it, to reproduce it in MuJoCo's own viewer.
+			</description>
+		</method>
+		<method name="save_state">
+			<return type="PackedByteArray" />
+			<description>
+				Returns the full physics state (MuJoCo's integration state, adoption assignments and the substep remainder), for rewinding, resets and determinism tests.
+			</description>
+		</method>
+		<method name="step">
+			<return type="void" />
+			<param index="0" name="substeps" type="int" default="-1" />
+			<description>
+				Advances the world by [param substeps] MuJoCo steps ([code]-1[/code]: one physics tick's worth) and synchronizes with Godot. Only with [member step_mode] [constant STEP_MODE_MANUAL].
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="adoptable_layers" type="int" setter="set_adoptable_layers" getter="get_adoptable_layers" default="1">
+			Collision layers whose [RigidBody3D]s can be adopted by interaction volumes.
+		</member>
+		<member name="adoption_pool" type="Dictionary" setter="set_adoption_pool" getter="get_adoption_pool" default="{ &quot;box&quot;: 8, &quot;capsule&quot;: 4, &quot;cylinder&quot;: 4, &quot;sphere&quot;: 4 }">
+			How many spare MuJoCo bodies of each shape ([code]"box"[/code], [code]"sphere"[/code], [code]"capsule"[/code], [code]"cylinder"[/code]) are compiled in for adoption. Bounds how many bodies of each shape can be adopted at once. Only compiled when an instance has [member MujocoModel3D.interaction_radius] above zero.
+		</member>
+		<member name="arena_size" type="int" setter="set_arena_size" getter="get_arena_size" default="0">
+			MuJoCo's memory arena in bytes ([code]&lt;size memory&gt;[/code]). [code]0[/code] sizes it automatically. Raise it if MuJoCo reports that the arena is full (many contacts).
+		</member>
+		<member name="background_recompile" type="bool" setter="set_background_recompile" getter="get_background_recompile" default="true">
+			If [code]true[/code], recompiles run on a worker thread while the old world keeps simulating, and changes take effect a few ticks later. Turn off for strict determinism.
+		</member>
+		<member name="cone" type="int" setter="set_cone" getter="get_cone" default="0">
+			Friction cone type. Elliptic cones are more accurate for grasping, pyramidal ones faster.
+		</member>
+		<member name="coupling" type="int" setter="set_coupling" getter="get_coupling" default="1">
+			How dynamic Godot [RigidBody3D]s near MuJoCo bodies interact with them outside interaction volumes. [code]Reaction[/code] (default): both bodies react with their real masses and momentum is conserved across the two engines. [code]Kinematic[/code]: each engine sees the other's bodies as infinitely heavy.
+		</member>
+		<member name="coupling_pool" type="Dictionary" setter="set_coupling_pool" getter="get_coupling_pool" default="{ &quot;box&quot;: 4, &quot;capsule&quot;: 2, &quot;cylinder&quot;: 2, &quot;sphere&quot;: 4 }">
+			How many spare MuJoCo bodies of each shape are compiled in for [member coupling]. Bounds how many Godot bodies can touch robots at once with reaction coupling; extra ones fall back to kinematic mirrors.
+		</member>
+		<member name="custom_gravity" type="bool" setter="set_custom_gravity" getter="get_custom_gravity" default="false">
+			If [code]true[/code], [member gravity] is used. Otherwise MuJoCo follows the gravity of the [World3D]'s physics space every tick.
+		</member>
+		<member name="debug_draw" type="int" setter="set_debug_draw" getter="get_debug_draw" default="0">
+			What to draw over the scene, in the editor and at runtime. See the [code]DEBUG_*[/code] constants.
+		</member>
+		<member name="gravity" type="Vector3" setter="set_gravity" getter="get_gravity" default="Vector3(0, -9.8, 0)">
+			Gravity used when [member custom_gravity] is on.
+		</member>
+		<member name="impratio" type="float" setter="set_impratio" getter="get_impratio" default="1.0">
+			Ratio of frictional to normal constraint impedance (MuJoCo's [code]impratio[/code]). Values above 1 reduce slip with elliptic cones.
+		</member>
+		<member name="integrator" type="int" setter="set_integrator" getter="get_integrator" default="3">
+			MuJoCo's numerical integrator. [code]ImplicitFast[/code] (default) is stable with damping and fast.
+		</member>
+		<member name="iterations" type="int" setter="set_iterations" getter="get_iterations" default="100">
+			Maximum solver iterations per substep.
+		</member>
+		<member name="mirror_layers" type="int" setter="set_mirror_layers" getter="get_mirror_layers" default="1">
+			Collision layers whose moving Godot bodies get mirrors in MuJoCo.
+		</member>
+		<member name="mirror_pool" type="Dictionary" setter="set_mirror_pool" getter="get_mirror_pool" default="{ &quot;box&quot;: 16, &quot;capsule&quot;: 8, &quot;cylinder&quot;: 8, &quot;sphere&quot;: 16 }">
+			How many spare mirror bodies of each shape are compiled in, for Godot bodies that appear after the world compiled (spawned at runtime). When a shape runs out, the world recompiles in the background to make more.
+		</member>
+		<member name="options_source" type="NodePath" setter="set_options_source" getter="get_options_source" default="NodePath(&quot;&quot;)">
+			Optional path to a [MujocoModel3D] whose model's [code]&lt;option&gt;[/code] values seed every setting not changed on this node or in the Project Settings.
+		</member>
+		<member name="paused" type="bool" setter="set_paused" getter="get_paused" default="false">
+			Stops MuJoCo stepping. The world also stops while the [SceneTree] is paused, unless this node's [member Node.process_mode] is [constant Node.PROCESS_MODE_ALWAYS].
+		</member>
+		<member name="proxies" type="bool" setter="set_proxies" getter="get_proxies" default="true">
+			If [code]true[/code], MuJoCo bodies get kinematic proxy bodies in Godot physics, so Godot bodies, raycasts and [Area3D]s see robots.
+		</member>
+		<member name="release_speed" type="float" setter="set_release_speed" getter="get_release_speed" default="0.05">
+			An adopted body is released back to Godot once it has been outside every interaction volume and slower than this (m/s) for [member release_ticks] ticks. [code]0[/code]: never released automatically.
+		</member>
+		<member name="release_ticks" type="int" setter="set_release_ticks" getter="get_release_ticks" default="30">
+			See [member release_speed].
+		</member>
+		<member name="share_layers" type="int" setter="set_share_layers" getter="get_share_layers" default="1">
+			Collision layers of [StaticBody3D]s that become MuJoCo static geometry.
+		</member>
+		<member name="share_radius" type="float" setter="set_share_radius" getter="get_share_radius" default="0.0">
+			If above zero, only static shapes within this distance of a MuJoCo model are shared, for large levels. [code]0[/code] shares every static shape on [member share_layers].
+		</member>
+		<member name="share_static_geometry" type="bool" setter="set_share_static_geometry" getter="get_share_static_geometry" default="true">
+			If [code]true[/code], [StaticBody3D] collision shapes become MuJoCo static geoms, so robots stand on Godot floors. Concave trimesh shapes can't be represented; split them with [MujocoConvexDecomposition].
+		</member>
+		<member name="solver" type="int" setter="set_solver" getter="get_solver" default="2">
+			MuJoCo's constraint solver.
+		</member>
+		<member name="step_mode" type="int" setter="set_step_mode" getter="get_step_mode" default="0">
+			When MuJoCo steps: every physics tick, or only in [method step].
+		</member>
+		<member name="threaded" type="bool" setter="set_threaded" getter="get_threaded" default="false">
+			If [code]true[/code], MuJoCo steps on a worker thread in parallel with the rest of the frame, adding one tick of latency. Needs every [MujocoController] to be [member MujocoController.thread_safe].
+		</member>
+		<member name="timestep" type="float" setter="set_timestep" getter="get_timestep" default="0.002">
+			MuJoCo's substep length in seconds, independent of the physics tick rate.
+		</member>
+		<member name="tolerance" type="float" setter="set_tolerance" getter="get_tolerance" default="1e-08">
+			Solver convergence tolerance.
+		</member>
+	</members>
+	<signals>
+		<signal name="body_adopted">
+			<param index="0" name="body" type="RigidBody3D" />
+			<description>
+				Emitted when a Godot [param body] is handed over to MuJoCo.
+			</description>
+		</signal>
+		<signal name="body_released">
+			<param index="0" name="body" type="RigidBody3D" />
+			<description>
+				Emitted when an adopted [param body] is handed back to Godot physics.
+			</description>
+		</signal>
+		<signal name="compile_failed">
+			<param index="0" name="message" type="String" />
+			<description>
+				Emitted when the world fails to compile, with MuJoCo's [param message] and the instance or override involved. The previous world keeps running.
+			</description>
+		</signal>
+		<signal name="compiled">
+			<description>
+				Emitted after the world (re)compiled successfully.
+			</description>
+		</signal>
+		<signal name="stepped">
+			<param index="0" name="sim_time" type="float" />
+			<description>
+				Emitted after each tick's MuJoCo steps and write-back, with the new [param sim_time].
+			</description>
+		</signal>
+	</signals>
+	<constants>
+		<constant name="INTEGRATOR_EULER" value="0" enum="Integrator">
+			Semi-implicit Euler.
+		</constant>
+		<constant name="INTEGRATOR_RK4" value="1" enum="Integrator">
+			Fourth-order Runge-Kutta.
+		</constant>
+		<constant name="INTEGRATOR_IMPLICIT" value="2" enum="Integrator">
+			Implicit in velocity, with full derivatives.
+		</constant>
+		<constant name="INTEGRATOR_IMPLICITFAST" value="3" enum="Integrator">
+			Implicit in velocity, without the costly derivative terms. The default.
+		</constant>
+		<constant name="SOLVER_PGS" value="0" enum="Solver">
+			Projected Gauss-Seidel.
+		</constant>
+		<constant name="SOLVER_CG" value="1" enum="Solver">
+			Conjugate gradient.
+		</constant>
+		<constant name="SOLVER_NEWTON" value="2" enum="Solver">
+			Newton's method. The default; converges in few iterations.
+		</constant>
+		<constant name="CONE_PYRAMIDAL" value="0" enum="Cone">
+			Pyramidal friction cones.
+		</constant>
+		<constant name="CONE_ELLIPTIC" value="1" enum="Cone">
+			Elliptic friction cones.
+		</constant>
+		<constant name="DEBUG_GEOMS" value="1" enum="DebugDraw" is_bitfield="true">
+			Draw every geom.
+		</constant>
+		<constant name="DEBUG_COLLISION_GEOMS" value="2" enum="DebugDraw" is_bitfield="true">
+			Draw geoms that can collide: robot collision geoms, shared static geoms and mirrors.
+		</constant>
+		<constant name="DEBUG_CONTACTS" value="4" enum="DebugDraw" is_bitfield="true">
+			Draw contact points and normals.
+		</constant>
+		<constant name="DEBUG_CONTACT_FORCES" value="8" enum="DebugDraw" is_bitfield="true">
+			Draw contact forces as arrows.
+		</constant>
+		<constant name="DEBUG_CENTERS_OF_MASS" value="16" enum="DebugDraw" is_bitfield="true">
+			Draw body centers of mass.
+		</constant>
+		<constant name="DEBUG_JOINT_AXES" value="32" enum="DebugDraw" is_bitfield="true">
+			Draw hinge and slide joint axes.
+		</constant>
+		<constant name="DEBUG_INTERACTION_VOLUMES" value="64" enum="DebugDraw" is_bitfield="true">
+			Draw adoption volumes ([member MujocoModel3D.interaction_radius]).
+		</constant>
+		<constant name="DEBUG_ADOPTED_BODIES" value="128" enum="DebugDraw" is_bitfield="true">
+			Highlight bodies currently simulated by MuJoCo (adopted or coupled).
+		</constant>
+		<constant name="DEBUG_BODY_FRAMES" value="256" enum="DebugDraw" is_bitfield="true">
+			Draw body frames.
+		</constant>
+		<constant name="DEBUG_SITES" value="512" enum="DebugDraw" is_bitfield="true">
+			Draw sites.
+		</constant>
+		<constant name="STEP_MODE_PHYSICS_TICK" value="0" enum="StepMode">
+			MuJoCo steps every physics tick.
+		</constant>
+		<constant name="STEP_MODE_MANUAL" value="1" enum="StepMode">
+			MuJoCo steps only in [method step].
+		</constant>
+	</constants>
+</class>

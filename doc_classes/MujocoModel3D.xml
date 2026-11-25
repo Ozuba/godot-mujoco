@@ -1,0 +1,227 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoModel3D" inherits="Node3D" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Places a MuJoCo model in the scene and simulates it.
+	</brief_description>
+	<description>
+		Adds its [member model] to the MuJoCo world of its [World3D], at its global transform. MuJoCo steps the robot every physics tick; the node draws it and exposes its state.
+		Godot bodies interact with it automatically: [RigidBody3D]s, [CharacterBody3D]s and [AnimatableBody3D]s collide with the robot, [StaticBody3D] collision shapes become MuJoCo static geometry, and raycasts and [Area3D]s see the robot's bodies (the collider is a [MujocoBody] handle). Inside [member interaction_radius], Godot rigid bodies are simulated by MuJoCo itself for exact contact.
+		Access the robot through handles ([method body], [method joint], [method actuator], [method site], [method sensor], [method geom], [method equality]) or in bulk through [method get_qpos], [method set_ctrl] and the related arrays.
+		[b]Override properties:[/b] every MJCF attribute of the model's elements can be changed per instance as a property named [code]"&lt;kind&gt;/&lt;name&gt;/&lt;attribute&gt;"[/code], for example [code]set("joint/joint1/damping", 2.0)[/code]. The inspector lists the common ones. Numeric changes apply at runtime without recompiling; structural ones recompile in the background. They are stored in [member overrides].
+		[b]Pose and control properties:[/b] [code]pose/&lt;joint&gt;[/code] and [code]control/&lt;actuator&gt;[/code] edit the initial state in the editor and read or write the live state at runtime. Both can be animated.
+		[b]Placement:[/b] if the model's root body has no free joint, it's welded to this node: moving the node moves it. A free-floating root starts at the node's transform; later use [method teleport].
+		[b]Composition:[/b] a [MujocoModel3D] under a [MujocoAttachment3D] of another one (a gripper on an arm) is attached to that body.
+		[codeblock]
+		var arm := MujocoModel3D.new()
+		arm.model = load("res://robots/panda.mjcf")
+		arm.keyframe = "home"
+		add_child(arm)
+		arm.actuator("actuator1").control = 0.5
+		var hand: MujocoBody = arm.body("hand")
+		print(hand.global_transform.origin)
+		[/codeblock]
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="actuator">
+			<return type="MujocoActuator" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the handle of the actuator [param name] (the model's own name, without instance prefix), or [code]null[/code] if there is none. The same name always returns the same handle object.
+			</description>
+		</method>
+		<method name="body">
+			<return type="MujocoBody" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the handle of the body [param name], or [code]null[/code]. The same name always returns the same handle object, so signals connected to it survive recompiles.
+			</description>
+		</method>
+		<method name="equality">
+			<return type="MujocoEquality" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the handle of the model's equality constraint [param name], for switching it on and off at runtime. World-level constraints between instances are made with [method MujocoWorld.add_weld].
+			</description>
+		</method>
+		<method name="geom">
+			<return type="MujocoGeom" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the handle of the geom [param name], or [code]null[/code].
+			</description>
+		</method>
+		<method name="get_bias_forces">
+			<return type="PackedFloat64Array" />
+			<description>
+				Returns the bias forces (Coriolis, centrifugal and gravity: MuJoCo's [code]qfrc_bias[/code]) of this instance's degrees of freedom, one value per dof.
+			</description>
+		</method>
+		<method name="get_center_of_mass">
+			<return type="Vector3" />
+			<description>
+				Returns the center of mass of this instance's bodies, in global coordinates.
+			</description>
+		</method>
+		<method name="get_ctrl">
+			<return type="PackedFloat64Array" />
+			<description>
+				Returns this instance's controls (one per actuator, in model order).
+			</description>
+		</method>
+		<method name="get_dof_count">
+			<return type="int" />
+			<description>
+				Returns the number of degrees of freedom of this instance: the length of [method get_qvel] (a free joint has 6, a ball joint 3, hinges and slides 1).
+			</description>
+		</method>
+		<method name="get_full_name">
+			<return type="String" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the name of [param name] in the compiled world, with this instance's prefix, as it appears in [method MujocoWorld.save_mjcf] output and in [method MujocoWorld.get_contact_pairs].
+			</description>
+		</method>
+		<method name="get_mass_matrix">
+			<return type="PackedFloat64Array" />
+			<description>
+				Returns the joint-space inertia matrix of this instance, [code]n × n[/code] row-major with [code]n = get_dof_count()[/code]. Symmetric positive definite.
+			</description>
+		</method>
+		<method name="get_qpos">
+			<return type="PackedFloat64Array" />
+			<description>
+				Returns this instance's joint positions, in the layout MuJoCo uses when it loads the model alone (free joints: 3 position + 4 quaternion in MuJoCo's w, x, y, z order; [member MujocoJoint.qpos_address] indexes into it). Positions of free joints are in MuJoCo's frame, not Godot's; use handles for global transforms.
+			</description>
+		</method>
+		<method name="get_qvel">
+			<return type="PackedFloat64Array" />
+			<description>
+				Returns this instance's joint velocities (one per degree of freedom; [member MujocoJoint.dof_address] indexes into it).
+			</description>
+		</method>
+		<method name="get_sensordata">
+			<return type="PackedFloat64Array" />
+			<description>
+				Returns the readings of all this instance's sensors, concatenated in model order. [member MujocoSensor.value] gives one sensor's slice.
+			</description>
+		</method>
+		<method name="inverse_dynamics">
+			<return type="PackedFloat64Array" />
+			<param index="0" name="qacc" type="PackedFloat64Array" />
+			<description>
+				Returns the generalized forces that produce the joint accelerations [param qacc] (one per dof) in the current state, constraint forces included (MuJoCo's [code]mj_inverse[/code], on a scratch copy of the state). Combined with [method set_generalized_forces] in a [MujocoController], this gives computed-torque control.
+			</description>
+		</method>
+		<method name="joint">
+			<return type="MujocoJoint" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the handle of the joint [param name], or [code]null[/code].
+			</description>
+		</method>
+		<method name="reset">
+			<return type="void" />
+			<param index="0" name="keyframe" type="String" default="&quot;&quot;" />
+			<description>
+				Restores this instance's initial state: [param keyframe] if given, otherwise [member keyframe], then [member initial_joint_positions] and [member initial_controls]. Velocities are zeroed.
+			</description>
+		</method>
+		<method name="sensor">
+			<return type="MujocoSensor" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the handle of the sensor [param name], or [code]null[/code].
+			</description>
+		</method>
+		<method name="set_ctrl">
+			<return type="void" />
+			<param index="0" name="values" type="PackedFloat64Array" />
+			<description>
+				Sets this instance's controls, one per actuator in model order. They apply from the next substep.
+			</description>
+		</method>
+		<method name="set_generalized_forces">
+			<return type="void" />
+			<param index="0" name="forces" type="PackedFloat64Array" />
+			<description>
+				Sets forces applied directly to this instance's degrees of freedom (MuJoCo's [code]qfrc_applied[/code]), one per dof, in addition to actuators. Cleared every tick, so set them every tick or every substep from a [MujocoController].
+			</description>
+		</method>
+		<method name="set_qpos">
+			<return type="void" />
+			<param index="0" name="values" type="PackedFloat64Array" />
+			<description>
+				Sets this instance's joint positions (a teleport: velocities are kept). Same layout as [method get_qpos].
+			</description>
+		</method>
+		<method name="set_qvel">
+			<return type="void" />
+			<param index="0" name="values" type="PackedFloat64Array" />
+			<description>
+				Sets this instance's joint velocities. Same layout as [method get_qvel].
+			</description>
+		</method>
+		<method name="site">
+			<return type="MujocoSite" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the handle of the site [param name], or [code]null[/code]. Sites are the usual way to mark tool tips and sensor mounts.
+			</description>
+		</method>
+		<method name="teleport">
+			<return type="void" />
+			<param index="0" name="transform" type="Transform3D" />
+			<description>
+				Moves the instance to [param transform]: free root bodies get the new pose and zero velocity, welded roots move with the node. Use it instead of setting the node's transform for free-floating robots.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="initial_controls" type="Dictionary" setter="set_initial_controls" getter="get_initial_controls" default="{}">
+			Actuator name → control, applied after [member keyframe] when the instance starts or resets. Edited through the [code]control/&lt;actuator&gt;[/code] properties.
+		</member>
+		<member name="initial_joint_positions" type="Dictionary" setter="set_initial_joint_positions" getter="get_initial_joint_positions" default="{}">
+			Joint name → position, applied after [member keyframe] when the instance starts or resets. Edited through the [code]pose/&lt;joint&gt;[/code] properties (hinge angles in degrees there, radians here).
+		</member>
+		<member name="interaction_radius" type="float" setter="set_interaction_radius" getter="get_interaction_radius" default="0.0">
+			Distance around the robot's collision bodies inside which Godot [RigidBody3D]s are adopted: MuJoCo simulates them with exact contacts and friction, which grasping and pushing need. [code]0[/code] disables adoption for this instance. A few centimetres is usually enough. See [member MujocoWorld.adoptable_layers].
+		</member>
+		<member name="keyframe" type="String" setter="set_keyframe" getter="get_keyframe" default="&quot;&quot;">
+			A keyframe of the model to start from (and to [method reset] to). Empty: the model's default pose.
+		</member>
+		<member name="model" type="MujocoModel" setter="set_model" getter="get_model">
+			The model to simulate. Changing it recompiles the world in the background.
+		</member>
+		<member name="overrides" type="Dictionary" setter="set_overrides" getter="get_overrides" default="{}">
+			Per-instance changes to the model, as [code]"&lt;kind&gt;/&lt;name&gt;/&lt;attribute&gt;" → value[/code] with MJCF attribute names, for example [code]{"joint/joint1/damping": 2.0, "geom/pad/friction": Vector3(1, 0.005, 0.0001)}[/code]. The storage of the override properties; unknown keys are warned about.
+		</member>
+		<member name="up_axis" type="int" setter="set_up_axis" getter="get_up_axis" default="0">
+			Which axis of the model is up. [constant UP_AXIS_Z] (MuJoCo's convention) rotates the model so its +Z is Godot's +Y and its +X is Godot's -Z.
+		</member>
+		<member name="visual_groups" type="int" setter="set_visual_groups" getter="get_visual_groups" default="7">
+			MuJoCo geom groups drawn as visuals. Menagerie models keep collision geoms in group 3, which isn't drawn by default. Groups don't affect physics.
+		</member>
+		<member name="visuals" type="int" setter="set_visuals" getter="get_visuals" default="0">
+			How the model's visual geoms are drawn: as internal nodes, directly through the [RenderingServer], or not at all (when custom meshes are placed on [MujocoAttachment3D]s).
+		</member>
+	</members>
+	<constants>
+		<constant name="UP_AXIS_Z" value="0" enum="UpAxis">
+			The model's +Z axis is up (MuJoCo's convention).
+		</constant>
+		<constant name="UP_AXIS_Y" value="1" enum="UpAxis">
+			The model's +Y axis is up (Godot's convention).
+		</constant>
+		<constant name="VISUALS_NODES" value="0" enum="Visuals">
+			Draw visual geoms as internal [MeshInstance3D] nodes (not saved with the scene), so node-based features (layers, GI, picking) apply.
+		</constant>
+		<constant name="VISUALS_SERVER" value="1" enum="Visuals">
+			Draw visual geoms directly through the [RenderingServer], for models with thousands of geoms. Currently falls back to [constant VISUALS_NODES].
+		</constant>
+		<constant name="VISUALS_NONE" value="2" enum="Visuals">
+			Draw nothing; custom meshes go on [MujocoAttachment3D]s.
+		</constant>
+	</constants>
+</class>

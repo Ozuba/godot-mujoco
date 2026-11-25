@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoSpecGeom" inherits="MujocoSpecElement" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		A geom in a MujocoModel's spec.
+	</brief_description>
+	<description>
+		A geom: a collision and visual shape on a body. Its [code]contype[/code] / [code]conaffinity[/code] are Godot's collision layer and mask. Fields are properties named as in MuJoCo's [code]mjsGeom[/code] struct (see [method MujocoSpecElement.get_field_names]).
+	</description>
+	<tutorials>
+	</tutorials>
+</class>

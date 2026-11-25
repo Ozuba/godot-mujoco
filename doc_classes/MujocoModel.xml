@@ -1,0 +1,276 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoModel" inherits="Resource" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		A MuJoCo model (MJCF or URDF) as a Godot resource.
+	</brief_description>
+	<description>
+		Wraps one MuJoCo [code]mjSpec[/code]. [code].mjcf[/code] and [code].urdf[/code] files are imported as [MujocoModel] resources, the way glTF files are imported as scenes: the source file stays the source of truth, and the imported resource contains the pre-processed MJCF text and every mesh, texture and height field it needs, so models load from a [code].pck[/code] in exported games without touching the filesystem.
+		Place a model in the scene with a [MujocoModel3D]. One resource can be used by any number of instances; each instance compiles its own copy, so instances don't affect each other.
+		Models can also be built or edited in code: [method get_world_body] returns the root of the element tree ([MujocoSpecBody]), and the [code]add_*[/code] / [code]find_*[/code] methods create and look up elements. Editing a model marks its instances for recompile.
+		[codeblock]
+		var m := MujocoModel.from_string("""
+		&lt;mujoco&gt;&lt;worldbody&gt;
+		  &lt;body name="box" pos="0 0 1"&gt;&lt;freejoint/&gt;&lt;geom type="box" size="0.1 0.1 0.1"/&gt;&lt;/body&gt;
+		&lt;/worldbody&gt;&lt;/mujoco&gt;""")
+		var arm: MujocoModel = load("res://robots/panda.mjcf")
+		print(arm.get_joint_names())
+		[/codeblock]
+		[b]Note:[/b] [code].xml[/code] files are only imported when the Project Setting [code]physics/mujoco/import_xml[/code] is on (MuJoCo Menagerie uses [code].xml[/code]).
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="add_actuator">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" default="&quot;&quot;" />
+			<description>
+				Adds an actuator to the model and returns it (a [MujocoSpecActuator]). Configure it with [method MujocoSpecActuator.set_to_position] and similar, and set its target ([code]trntype[/code], [code]target[/code]) with [method MujocoSpecElement.set_field].
+			</description>
+		</method>
+		<method name="add_equality">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" default="&quot;&quot;" />
+			<description>
+				Adds an equality constraint (weld, connect, joint, ...) and returns it. Set its fields ([code]type[/code], [code]name1[/code], [code]name2[/code], [code]data[/code]) with [method MujocoSpecElement.set_field].
+			</description>
+		</method>
+		<method name="add_exclude">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" default="&quot;&quot;" />
+			<description>
+				Adds a contact exclusion between two bodies (MJCF [code]&lt;exclude&gt;[/code]) and returns it.
+			</description>
+		</method>
+		<method name="add_keyframe">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" default="&quot;&quot;" />
+			<description>
+				Adds a keyframe and returns it. Instances can start from it with [member MujocoModel3D.keyframe].
+			</description>
+		</method>
+		<method name="add_material">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" default="&quot;&quot;" />
+			<description>
+				Adds a material asset and returns it.
+			</description>
+		</method>
+		<method name="add_mesh">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" />
+			<param index="1" name="vertices" type="PackedVector3Array" />
+			<param index="2" name="faces" type="PackedInt32Array" />
+			<description>
+				Adds a mesh asset from [param vertices] and triangle [param faces] (three indices per triangle). Geoms reference it by [param name]. MuJoCo collides meshes as their convex hull.
+			</description>
+		</method>
+		<method name="add_sensor">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" default="&quot;&quot;" />
+			<description>
+				Adds a sensor and returns it. Its readings appear in [method MujocoModel3D.get_sensordata] and [member MujocoSensor.value].
+			</description>
+		</method>
+		<method name="add_tendon">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" default="&quot;&quot;" />
+			<description>
+				Adds a tendon and returns it.
+			</description>
+		</method>
+		<method name="attach">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="child" type="MujocoModel" />
+			<param index="1" name="at" type="MujocoSpecElement" />
+			<param index="2" name="prefix" type="String" />
+			<description>
+				Attaches a copy of [param child]'s world body contents to [param at] (a body, or a site, of this model), prefixing every name with [param prefix]. Returns the attachment frame, or [code]null[/code] on error (MuJoCo's message is printed). For composing robots in code; in scenes, nest [MujocoModel3D]s under a [MujocoAttachment3D] instead.
+			</description>
+		</method>
+		<method name="find">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="kind" type="String" />
+			<param index="1" name="name" type="String" />
+			<description>
+				Returns the element of type [param kind] named [param name], or [code]null[/code]. [param kind] is a MuJoCo object type name: [code]"body"[/code], [code]"joint"[/code], [code]"geom"[/code], [code]"site"[/code], [code]"camera"[/code], [code]"light"[/code], [code]"frame"[/code], [code]"actuator"[/code], [code]"sensor"[/code], [code]"tendon"[/code], [code]"equality"[/code], [code]"exclude"[/code], [code]"pair"[/code], [code]"key"[/code], [code]"mesh"[/code], [code]"material"[/code], [code]"texture"[/code].
+			</description>
+		</method>
+		<method name="find_actuator">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the actuator named [param name], or [code]null[/code].
+			</description>
+		</method>
+		<method name="find_body">
+			<return type="MujocoSpecBody" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the body named [param name], or [code]null[/code]. [code]"world"[/code] is the world body.
+			</description>
+		</method>
+		<method name="find_equality">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the equality constraint named [param name], or [code]null[/code].
+			</description>
+		</method>
+		<method name="find_geom">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the geom named [param name], or [code]null[/code].
+			</description>
+		</method>
+		<method name="find_joint">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the joint named [param name], or [code]null[/code].
+			</description>
+		</method>
+		<method name="find_keyframe">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the keyframe named [param name], or [code]null[/code].
+			</description>
+		</method>
+		<method name="find_material">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the material named [param name], or [code]null[/code].
+			</description>
+		</method>
+		<method name="find_mesh">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the mesh named [param name], or [code]null[/code].
+			</description>
+		</method>
+		<method name="find_sensor">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the sensor named [param name], or [code]null[/code].
+			</description>
+		</method>
+		<method name="find_site">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the site named [param name], or [code]null[/code].
+			</description>
+		</method>
+		<method name="find_tendon">
+			<return type="MujocoSpecElement" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the tendon named [param name], or [code]null[/code].
+			</description>
+		</method>
+		<method name="from_string" qualifiers="static">
+			<return type="MujocoModel" />
+			<param index="0" name="xml" type="String" />
+			<description>
+				Parses MJCF text into a new model. On a parse error the model is returned anyway and the error is printed; [method validate] reports it too.
+			</description>
+		</method>
+		<method name="get_actuator_names">
+			<return type="PackedStringArray" />
+			<description>
+				Returns the names of the model's actuators, in model order.
+			</description>
+		</method>
+		<method name="get_body_names">
+			<return type="PackedStringArray" />
+			<description>
+				Returns the names of the model's bodies (without the world body), in model order.
+			</description>
+		</method>
+		<method name="get_elements">
+			<return type="MujocoSpecElement[]" />
+			<param index="0" name="kind" type="String" />
+			<description>
+				Returns every element of type [param kind] (see [method find] for the names).
+			</description>
+		</method>
+		<method name="get_joint_names">
+			<return type="PackedStringArray" />
+			<description>
+				Returns the names of the model's joints, in model order.
+			</description>
+		</method>
+		<method name="get_keyframe_names">
+			<return type="PackedStringArray" />
+			<description>
+				Returns the names of the model's keyframes, for [member MujocoModel3D.keyframe].
+			</description>
+		</method>
+		<method name="get_sensor_names">
+			<return type="PackedStringArray" />
+			<description>
+				Returns the names of the model's sensors, in model order.
+			</description>
+		</method>
+		<method name="get_site_names">
+			<return type="PackedStringArray" />
+			<description>
+				Returns the names of the model's sites, in model order.
+			</description>
+		</method>
+		<method name="get_world_body">
+			<return type="MujocoSpecBody" />
+			<description>
+				Returns the world body, the root of the model's element tree. Add bodies to it with [method MujocoSpecBody.add_body].
+			</description>
+		</method>
+		<method name="save_mjcf">
+			<return type="int" enum="Error" />
+			<param index="0" name="path" type="String" />
+			<description>
+				Writes the model as MJCF to [param path], with its mesh and texture files next to it. The written file can be imported again, so this is the way to turn a URDF or a model built in code into an editable MJCF source.
+			</description>
+		</method>
+		<method name="to_mjcf">
+			<return type="String" />
+			<description>
+				Returns the model as MJCF text (MuJoCo's own serialization of the spec).
+			</description>
+		</method>
+		<method name="validate">
+			<return type="String" />
+			<description>
+				Compiles the model on its own and returns [code]""[/code] if it compiles, or MuJoCo's error message.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="default_up_axis" type="int" setter="set_default_up_axis" getter="get_default_up_axis" default="0">
+			The [member MujocoModel3D.up_axis] given to new instances of this model. Set by the import option of the same name.
+		</member>
+		<member name="files" type="Dictionary" setter="set_files" getter="get_files" default="{}">
+			The meshes, textures and other files the model needs, as [code]path → PackedByteArray[/code]. MuJoCo reads them from memory. Filled by the importer; rarely edited by hand.
+		</member>
+		<member name="godot_visuals" type="Array" setter="set_godot_visuals" getter="get_godot_visuals" default="[]">
+			Visual meshes the importer converted to Godot scenes (for example Collada meshes referenced by a URDF), with the body and pose each is drawn at. Filled by the importer.
+		</member>
+		<member name="import_log" type="String" setter="set_import_log" getter="get_import_log" default="&quot;&quot;">
+			What the importer did: converted meshes, decomposed collision meshes, the files the model depends on, and warnings. Shown in the inspector.
+		</member>
+		<member name="mjcf" type="String" setter="set_mjcf" getter="get_mjcf" default="&quot;&quot;">
+			The model's MJCF text. Setting it replaces the model and recompiles its instances.
+		</member>
+	</members>
+	<constants>
+		<constant name="UP_AXIS_Z" value="0" enum="UpAxis">
+			The model's +Z axis is up (MuJoCo's and ROS's convention).
+		</constant>
+		<constant name="UP_AXIS_Y" value="1" enum="UpAxis">
+			The model's +Y axis is up (Godot's convention).
+		</constant>
+	</constants>
+</class>

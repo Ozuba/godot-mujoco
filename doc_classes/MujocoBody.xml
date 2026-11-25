@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoBody" inherits="MujocoHandle" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Handle to a MuJoCo body.
+	</brief_description>
+	<description>
+		Returned by [method MujocoModel3D.body]. Reads the body's pose and velocities (global coordinates), applies forces, reports contacts and computes Jacobians.
+		Raycasts and other physics queries that hit a robot return its [MujocoBody] as the collider: [code]result.collider.instance[/code] is the [MujocoModel3D].
+		[codeblock]
+		var hand := arm.body("hand")
+		hand.contact_monitor = true
+		hand.contact_started.connect(func(other): print("touched ", other))
+		[/codeblock]
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="apply_force">
+			<return type="void" />
+			<param index="0" name="force" type="Vector3" />
+			<param index="1" name="position" type="Vector3" />
+			<description>
+				Applies [param force] (newtons, global) at the global point [param position] during the next tick.
+			</description>
+		</method>
+		<method name="apply_torque">
+			<return type="void" />
+			<param index="0" name="torque" type="Vector3" />
+			<description>
+				Applies [param torque] (newton-metres, global) during the next tick.
+			</description>
+		</method>
+		<method name="get_acceleration" qualifiers="const">
+			<return type="Vector3" />
+			<description>
+				Returns the body's linear acceleration as an accelerometer at its origin would read it (gravity included: a body at rest reads [code]-gravity[/code]).
+			</description>
+		</method>
+		<method name="get_contacts" qualifiers="const">
+			<return type="Dictionary[]" />
+			<description>
+				Returns the body's current contacts, each a [Dictionary] with [code]position[/code], [code]normal[/code], [code]force[/code] (on this body, global), [code]depth[/code] (penetration), [code]other[/code] (a [MujocoBody] or the Godot node touched) and [code]other_name[/code].
+			</description>
+		</method>
+		<method name="get_jacobian" qualifiers="const">
+			<return type="Dictionary" />
+			<param index="0" name="point" type="Variant" default="null" />
+			<description>
+				Returns the Jacobian of [param point] (global; default: the body's center of mass) moving with the body, as [code]{"linear": PackedFloat64Array, "angular": PackedFloat64Array, "columns": n}[/code]: two 3 × n row-major matrices mapping this instance's joint velocities ([method MujocoModel3D.get_qvel]) to the point's global linear velocity and the body's angular velocity. For inverse kinematics and operational-space control.
+			</description>
+		</method>
+		<method name="get_subtree_mass" qualifiers="const">
+			<return type="float" />
+			<description>
+				Returns the mass of this body and all its descendants.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="angular_velocity" type="Vector3" setter="set_angular_velocity" getter="get_angular_velocity">
+			Angular velocity in global coordinates (rad/s). Writable for bodies with a free joint.
+		</member>
+		<member name="contact_monitor" type="bool" setter="set_contact_monitor" getter="get_contact_monitor">
+			If [code]true[/code], [signal contact_started] and [signal contact_ended] are emitted. Off by default because tracking contacts costs time.
+		</member>
+		<member name="global_transform" type="Transform3D" setter="set_global_transform" getter="get_global_transform">
+			The body's global transform. Writable for bodies with a free joint (a teleport).
+		</member>
+		<member name="inertia" type="Vector3" setter="" getter="get_inertia">
+			Principal moments of inertia, in the body's inertial frame (kg·m²).
+		</member>
+		<member name="linear_velocity" type="Vector3" setter="set_linear_velocity" getter="get_linear_velocity">
+			Linear velocity of the body's origin in global coordinates (m/s). Writable for bodies with a free joint.
+		</member>
+		<member name="mass" type="float" setter="" getter="get_mass">
+			The body's mass (kg).
+		</member>
+	</members>
+	<signals>
+		<signal name="contact_ended">
+			<param index="0" name="other" type="Object" />
+			<description>
+				Emitted when the body stops touching [param other]. Needs [member contact_monitor].
+			</description>
+		</signal>
+		<signal name="contact_started">
+			<param index="0" name="other" type="Object" />
+			<description>
+				Emitted when the body starts touching [param other]: a [MujocoBody], or the Godot node of a static, mirrored or adopted body. Needs [member contact_monitor].
+			</description>
+		</signal>
+	</signals>
+</class>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoSensor" inherits="MujocoHandle" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Handle to a MuJoCo sensor.
+	</brief_description>
+	<description>
+		Returned by [method MujocoModel3D.sensor]. Reads one sensor defined in the model's [code]&lt;sensor&gt;[/code] section, updated every tick.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="type" type="int" setter="" getter="get_type">
+			MuJoCo's sensor type ([code]mjtSensor[/code]).
+		</member>
+		<member name="value" type="PackedFloat64Array" setter="" getter="get_value">
+			The sensor's current reading (its size depends on the sensor type: 1 for a joint position, 3 for an accelerometer, ...).
+		</member>
+	</members>
+</class>
