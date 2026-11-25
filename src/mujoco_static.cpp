@@ -252,6 +252,10 @@ void share_godot_bodies(mjSpec *p_spec, Node *p_root, uint64_t p_world_id, const
 		return;
 	}
 	mjsBody *world = mjs_findBody(p_spec, "world");
+	// Shared static geometry goes on its own jointless body, welded to the world like the world body
+	// (mirrors still ignore it), so coupling spares can exclude it without excluding the static
+	// geoms of the MuJoCo models themselves (DECISIONS.md D55).
+	mjsBody *statics = nullptr;
 	std::vector<Node *> stack = { p_root };
 	int counter = 0;
 	while (!stack.empty()) {
@@ -298,7 +302,11 @@ void share_godot_bodies(mjSpec *p_spec, Node *p_root, uint64_t p_world_id, const
 				friction = rb->get_physics_material_override()->get_friction();
 			}
 		}
-		ShapeContext ctx{ p_spec, world, layer, co->get_collision_mask(), friction, ObjectID(co->get_instance_id()), role == GodotRole::STATIC, &r };
+		if (role == GodotRole::STATIC && !statics) {
+			statics = mjs_addBody(world, nullptr);
+			mjs_setName(statics->element, "__static");
+		}
+		ShapeContext ctx{ p_spec, role == GodotRole::STATIC ? statics : world, layer, co->get_collision_mask(), friction, ObjectID(co->get_instance_id()), role == GodotRole::STATIC, &r };
 		Transform3D body_inv;
 		String prefix;
 		if (role == GodotRole::MIRROR) {

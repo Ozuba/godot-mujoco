@@ -305,8 +305,15 @@ public:
 	struct Proxy {
 		RID body;
 		std::vector<RID> shapes;
-		int world_body = -1;
+		int world_body = -1; // 0: an instance's static geoms (on MuJoCo's world body)
 		Ref<MujocoBody> handle;
+		// World proxies: each shape's geom and its pose relative to the geom, to follow a moved
+		// welded instance (the proxy body itself stays at the origin).
+		struct WorldShape {
+			int geom;
+			Transform3D rel;
+		};
+		std::vector<WorldShape> world_shapes;
 	};
 	std::vector<Proxy> proxies;
 	// Convex proxy shapes of meshes, kept across recompiles (key: model, file revision, mesh).

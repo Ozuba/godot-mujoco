@@ -936,9 +936,9 @@ void MujocoWorldState::_add_coupling_slots(mjSpec *p_spec, const std::vector<Str
 			names.push_back(name);
 		}
 	}
-	// A coupled body touches only MuJoCo's own bodies in MuJoCo: Godot already resolves its contacts
-	// with shared static geometry (on the world body), other mirrors, other coupled bodies and adopted
-	// bodies (frozen in Godot).
+	// A coupled body touches only MuJoCo's own bodies and static geoms in MuJoCo: Godot already
+	// resolves its contacts with shared static geometry (body "__static"), other mirrors, other coupled
+	// bodies and adopted bodies (frozen in Godot).
 	std::vector<String> others = p_mirror_bodies;
 	for (const String &prefix : { String("__pool/mirror/"), String("__pool/adopt/"), String("__adopt/exact/") }) {
 		for (mjsElement *e = mjs_firstElement(p_spec, mjOBJ_BODY); e; e = mjs_nextElement(p_spec, e)) {
@@ -953,8 +953,11 @@ void MujocoWorldState::_add_coupling_slots(mjSpec *p_spec, const std::vector<Str
 		mjs_setString(x->bodyname1, a.utf8().get_data());
 		mjs_setString(x->bodyname2, b.utf8().get_data());
 	};
+	bool have_statics = mjs_findBody(p_spec, "__static") != nullptr;
 	for (size_t i = 0; i < names.size(); i++) {
-		exclude(names[i], "world");
+		if (have_statics) {
+			exclude(names[i], "__static"); // shared Godot statics; MuJoCo's own static geoms do collide
+		}
 		for (size_t j = i + 1; j < names.size(); j++) {
 			exclude(names[i], names[j]);
 		}

@@ -220,6 +220,10 @@ def main():
     add("Momentum through coupling and adoption", {"passed": all(x.get("passed") for x in ms)},
         "spinning L-shaped Godot body hits a MuJoCo box off-centre: linear error <= %.1e, angular <= %.1e (couple, adopt; threaded and not)" % (
             max(x.get("linear_rel_error", 1) for x in ms), max(x.get("angular_rel_error", 1) for x in ms)))
+    sm = [run_test("static_mujoco", ["--coupling=" + c]) for c in ("0", "1")]
+    add("Static geoms in MuJoCo models", {"passed": all(x.get("passed") for x in sm)},
+        "a Godot ball rests on an MJCF worldbody table at %.3f m (top 0.55 + r 0.05); raycasts hit it at %.3f m, collider %s" % (
+            sm[0].get("ball_y", 0), sm[0].get("ray_hit_y", 0), (sm[0].get("ray_collider", "") or "").split(":")[0]))
     r = run_test("perturb")
     add("Mouse drag (MujocoPerturber), monitors", r, "box held at the cursor by %.2f N (weight 9.81), arm link pulled with %.0f N, Godot box lifted to %.2f m; monitors %s" % (
         r.get("force_close_to_weight", 0), (r.get("arm_pulled") or [0, 0])[1], r.get("godot_box_lifted", 0), r.get("monitors_registered")) if "force_close_to_weight" in r else "")

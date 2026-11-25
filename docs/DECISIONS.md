@@ -656,3 +656,15 @@ engine's own velocities and inertia, coupled and adopted (released after the con
 - Measured: linear ≤ 6.1e-8, angular ≤ 7.1e-4 (adopt 4.7e-5). The remaining angular error with coupling is Godot's:
   its integrator has no gyroscopic term, so a tumbling asymmetric body doesn't conserve angular momentum even alone
   (~1e-3 over a second here).
+
+### D55. Static geometry of MuJoCo models
+Geoms on an MJCF's worldbody (a table, a fixed obstacle) belong to MuJoCo's world body. Godot didn't see them:
+proxies were built for bodies 1 and up only, and massless mirrors (welded to the world) never collide with world
+geoms in MuJoCo. So Godot bodies fell through them and raycasts passed through (`tests/static_mujoco`).
+- Each instance's world geoms now get one kinematic proxy at the origin; raycasts report the instance node; its
+  shapes follow a moved welded instance.
+- Shared Godot static geometry moved from the world body to its own jointless body `__static` (still welded to the
+  world, so mirrors ignore it as before). Coupling spares exclude `__static` instead of the world body, so a coupled
+  body collides in MuJoCo with the models' static geoms (Godot doesn't, through the proxy exceptions). A body near
+  static geometry alone isn't coupled: static geometry has infinite mass, which Godot resolves exactly.
+- Contact reports find the Godot body through `geom_static` first, whatever MuJoCo body the geom is on.

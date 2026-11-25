@@ -234,7 +234,7 @@ TypedArray<Dictionary> MujocoBody::get_contacts() const {
 		Variant other_v;
 		String other_name = mj_name(r.m, mjOBJ_BODY, other);
 		int other_geom = b1 == r.id ? c.geom[0] : c.geom[1];
-		if (other == 0 && other_geom < (int)r.w->geom_static.size() && r.w->geom_static[other_geom].is_valid()) {
+		if (other_geom < (int)r.w->geom_static.size() && r.w->geom_static[other_geom].is_valid()) {
 			// Shared static geometry: the Godot body it came from (SPEC §5.4).
 			Object *node = ObjectDB::get_instance(r.w->geom_static[other_geom]);
 			other_v = node;
@@ -304,13 +304,11 @@ static void contact_keys(MujocoWorldState *w, int body, std::vector<int64_t> &ou
 		int other = b0 == body ? b1 : b0;
 		int og = b0 == body ? c.geom[1] : c.geom[0];
 		int64_t key = other;
-		if (other == 0) {
-			if (og < (int)w->geom_static.size() && w->geom_static[og].is_valid()) {
-				key = -(int64_t)(uint64_t)w->geom_static[og]; // shared static body: its object id
-			} else {
-				int owner = og < (int)w->geom_owner.size() ? w->geom_owner[og] : -1;
-				key = -1 - owner;
-			}
+		if (og < (int)w->geom_static.size() && w->geom_static[og].is_valid()) {
+			key = -(int64_t)(uint64_t)w->geom_static[og]; // a Godot body (shared, mirrored, adopted): its object id
+		} else if (other == 0) {
+			int owner = og < (int)w->geom_owner.size() ? w->geom_owner[og] : -1;
+			key = -1 - owner;
 		}
 		if (std::find(out.begin(), out.end(), key) == out.end()) {
 			out.push_back(key);

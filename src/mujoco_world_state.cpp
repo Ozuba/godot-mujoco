@@ -1795,12 +1795,28 @@ void MujocoWorldState::_create_proxies() {
 		if (!b.node) {
 			continue;
 		}
-		for (int64_t rb = 1; rb < b.ref->nbody; rb++) {
-			int wb = b.body[rb];
-			if (wb <= 0) {
+		// Body 0: the instance's static geoms (on MuJoCo's world body), as one proxy at the origin.
+		for (int64_t rb = 0; rb < b.ref->nbody; rb++) {
+			int wb = rb == 0 ? 0 : b.body[rb];
+			if (rb > 0 && wb <= 0) {
 				continue;
 			}
+			std::vector<int> geom_list;
+			if (rb == 0) {
+				for (const InstanceBinding::Local &l : b.world_geoms) {
+					geom_list.push_back(l.world_id);
+				}
+			} else {
+				for (int g = m->body_geomadr[wb]; g >= 0 && g < m->body_geomadr[wb] + m->body_geomnum[wb]; g++) {
+					geom_list.push_back(g);
+				}
+			}
 			Proxy p;
+			auto track = [&](int g, const Transform3D &local) {
+				if (rb == 0) {
+					p.world_shapes.push_back({ g, xform_from_quat(m->geom_pos + 3 * g, m->geom_quat + 4 * g).affine_inverse() * local });
+				}
+			};
 			uint32_t layer = 0, mask = 0;
 			auto ensure_body = [&]() {
 				if (!p.body.is_valid()) {
@@ -1809,7 +1825,7 @@ void MujocoWorldState::_create_proxies() {
 					ps->body_set_space(p.body, space);
 				}
 			};
-			for (int g = m->body_geomadr[wb]; g >= 0 && g < m->body_geomadr[wb] + m->body_geomnum[wb]; g++) {
+			for (int g : geom_list) {
 				if (m->geom_contype[g] == 0 && m->geom_conaffinity[g] == 0) {
 					continue;
 				}
@@ -1865,6 +1881,7 @@ void MujocoWorldState::_create_proxies() {
 						if (RID *cached = proxy_shape_cache.getptr(key)) {
 							ensure_body();
 							ps->body_add_shape(p.body, *cached, local);
+							track(g, local);
 							layer |= (uint32_t)m->geom_contype[g];
 							mask |= (uint32_t)m->geom_conaffinity[g];
 							continue;
@@ -1890,6 +1907,7 @@ void MujocoWorldState::_create_proxies() {
 						proxy_shape_cache[key] = cached;
 						ensure_body();
 						ps->body_add_shape(p.body, cached, local);
+						track(g, local);
 						layer |= (uint32_t)m->geom_contype[g];
 						mask |= (uint32_t)m->geom_conaffinity[g];
 						continue;
@@ -1899,6 +1917,7 @@ void MujocoWorldState::_create_proxies() {
 				}
 				ensure_body();
 				ps->body_add_shape(p.body, shape, local);
+				track(g, local);
 				p.shapes.push_back(shape);
 				layer |= (uint32_t)m->geom_contype[g];
 				mask |= (uint32_t)m->geom_conaffinity[g];
@@ -1909,10 +1928,16 @@ void MujocoWorldState::_create_proxies() {
 			ps->body_set_collision_layer(p.body, layer);
 			ps->body_set_collision_mask(p.body, mask);
 			p.world_body = wb;
-			// Queries report the body's handle as the collider (SPEC §7.2).
-			p.handle = b.node->body(String::utf8(mj_id2name(b.ref, mjOBJ_BODY, (int)rb)));
-			ps->body_attach_object_instance_id(p.body, p.handle->get_instance_id());
-			ps->body_set_state(p.body, PhysicsServer3D::BODY_STATE_TRANSFORM, xform_from_mat(d->xpos + 3 * wb, d->xmat + 9 * wb));
+			if (rb == 0) {
+				// Queries report the instance node for its static geometry.
+				ps->body_attach_object_instance_id(p.body, b.node->get_instance_id());
+				ps->body_set_state(p.body, PhysicsServer3D::BODY_STATE_TRANSFORM, Transform3D());
+			} else {
+				// Queries report the body's handle as the collider (SPEC §7.2).
+				p.handle = b.node->body(String::utf8(mj_id2name(b.ref, mjOBJ_BODY, (int)rb)));
+				ps->body_attach_object_instance_id(p.body, p.handle->get_instance_id());
+				ps->body_set_state(p.body, PhysicsServer3D::BODY_STATE_TRANSFORM, xform_from_mat(d->xpos + 3 * wb, d->xmat + 9 * wb));
+			}
 			proxies.push_back(p);
 		}
 	}
@@ -1937,6 +1962,13 @@ void MujocoWorldState::_update_proxies() {
 	}
 	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
 	for (Proxy &p : proxies) {
+		if (p.world_body == 0) {
+			for (size_t i = 0; i < p.world_shapes.size(); i++) {
+				const Proxy::WorldShape &ws = p.world_shapes[i];
+				ps->body_set_shape_transform(p.body, (int)i, xform_from_quat(m->geom_pos + 3 * ws.geom, m->geom_quat + 4 * ws.geom) * ws.rel);
+			}
+			continue;
+		}
 		ps->body_set_state(p.body, PhysicsServer3D::BODY_STATE_TRANSFORM, xform_from_mat(d->xpos + 3 * p.world_body, d->xmat + 9 * p.world_body));
 	}
 }
