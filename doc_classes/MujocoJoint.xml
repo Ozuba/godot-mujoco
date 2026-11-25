@@ -4,7 +4,7 @@
 		Handle to a MuJoCo joint.
 	</brief_description>
 	<description>
-		Returned by [method MujocoModel3D.joint]. Value types depend on [member type]: hinge and slide joints use [float] (radians or metres); ball joints use a [Quaternion] position and a [Vector3] angular velocity in the joint's local frame; free joints use a global [Transform3D] position and [code][linear, angular][/code] velocity.
+		Returned by [method MujocoModel3D.joint]. Value types depend on [member type]: hinge and slide joints use a [code skip-lint]float[/code] (radians or metres); ball joints use a [Quaternion] position and a [Vector3] angular velocity in the joint's local frame; free joints use a global [Transform3D] position and [code][linear, angular][/code] velocity.
 	</description>
 	<tutorials>
 	</tutorials>

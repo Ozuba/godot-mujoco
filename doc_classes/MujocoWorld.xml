@@ -71,7 +71,7 @@
 		<method name="get_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
-				Returns counters and timings, among them: [code]tick_time_usec[/code], [code]step_time_usec[/code], [code]sync_time_usec[/code], [code]substeps[/code], [code]contacts[/code], [code]solver_iterations[/code], [code]recompiles[/code], [code]background_compiles[/code], [code]compiling[/code], [code]compile_time_msec[/code], [code]instances[/code], [code]proxies[/code], [code]mirrors[/code], [code]mirror_pool_free[/code], [code]adopted[/code], [code]adoptions[/code], [code]releases[/code], [code]adoption_slots_free[/code], [code]coupled[/code], [code]couplings[/code], [code]shared_static_geoms[/code], [code]sim_time[/code] and [code]last_error[/code]. The main values are also shown in the debugger's Monitors tab under [i]MuJoCo[/i].
+				Returns counters and timings, among them: [code]tick_time_usec[/code], [code]step_time_usec[/code], [code]sync_time_usec[/code], [code]substeps[/code], [code]contacts[/code], [code]solver_iterations[/code], [code]recompiles[/code], [code]background_compiles[/code], [code]compiling[/code], [code]compile_time_msec[/code], [code]instances[/code], [code skip-lint]proxies[/code], [code]mirrors[/code], [code]mirror_pool_free[/code], [code]adopted[/code], [code]adoptions[/code], [code]releases[/code], [code]adoption_slots_free[/code], [code]coupled[/code], [code]couplings[/code], [code]shared_static_geoms[/code], [code]sim_time[/code] and [code]last_error[/code]. The main values are also shown in the debugger's Monitors tab under [i]MuJoCo[/i].
 			</description>
 		</method>
 		<method name="load_state">
@@ -154,7 +154,7 @@
 			Gravity used when [member custom_gravity] is on.
 		</member>
 		<member name="impratio" type="float" setter="set_impratio" getter="get_impratio" default="1.0">
-			Ratio of frictional to normal constraint impedance (MuJoCo's [code]impratio[/code]). Values above 1 reduce slip with elliptic cones.
+			Ratio of frictional to normal constraint impedance (MuJoCo's [code skip-lint]impratio[/code]). Values above 1 reduce slip with elliptic cones.
 		</member>
 		<member name="integrator" type="int" setter="set_integrator" getter="get_integrator" default="3">
 			MuJoCo's numerical integrator. [code]ImplicitFast[/code] (default) is stable with damping and fast.

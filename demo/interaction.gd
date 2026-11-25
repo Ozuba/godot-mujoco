@@ -12,7 +12,7 @@
 # Controls: left click throw, Ctrl + left drag grabs anything (MujocoPerturber node), right drag orbit, wheel zoom, 1-6/0 focus, F1 debug draw, P pause.
 # `-- --smoke=<out.json>` runs headless for a while and checks that everything interacted.
 # `-- --shot=<file.png>@<tick>[,...]` saves screenshots (windowed runs), `--view=<0-3>` picks the
-# camera, `--debug` starts with debug draw.
+# camera, `--debug` starts with debug draw, `--no-hud` hides the text overlays.
 extends Node3D
 
 const DEBUG_FLAGS := 2 | 4 | 8 | 128 # collision geoms, contacts, contact forces, adopted bodies
@@ -41,6 +41,7 @@ const STATIONS := [
 var view := 0
 var guide: Label
 var signs: Array[Label3D] = []
+var hide_hud := false
 var hover_text := ""
 
 var panda_home: PackedFloat64Array
@@ -79,6 +80,8 @@ func _ready() -> void:
 			_view(int(a.trim_prefix("--view=")))
 		elif a == "--debug":
 			world.debug_draw = DEBUG_FLAGS
+		elif a == "--no-hud":
+			hide_hud = true # clean screenshots
 	if smoke_out != "":
 		seed(7) # repeatable ball rain for the check
 	world.body_adopted.connect(func(_b): stats["adoptions"] += 1)
@@ -110,6 +113,10 @@ func _ready() -> void:
 		sign.position = anchors[i].global_position + Vector3(0, 1.35, 0)
 		add_child(sign)
 		signs.append(sign)
+		sign.visible = view == 0 # --view may have picked a station already
+	if hide_hud:
+		hud.visible = false
+		guide.visible = false
 	_update_camera()
 
 func _mat(c: Color, rough := 0.8) -> StandardMaterial3D:

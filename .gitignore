@@ -24,3 +24,5 @@ __pycache__/
 *.pyc
 /tests/project/models/humanoid/
 /demo/models/humanoid/
+# Sphinx output
+/docs/_build/

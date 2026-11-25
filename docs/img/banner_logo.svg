@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="96" viewBox="0 0 440 96">
+  <g fill="none" stroke="#fc7f7f" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M18 78 L18 50 L46 30 L72 46"/>
+    <circle cx="18" cy="50" r="7" fill="#fc7f7f"/>
+    <circle cx="46" cy="30" r="7" fill="#fc7f7f"/>
+    <path d="M72 46 L84 38 M72 46 L84 56"/>
+    <path d="M6 82 L32 82"/>
+  </g>
+  <text x="100" y="62" font-family="Inter, Helvetica, Arial, sans-serif" font-size="40" font-weight="700" fill="#ffffff">godot_mujoco</text>
+</svg>
