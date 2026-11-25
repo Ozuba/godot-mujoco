@@ -269,6 +269,8 @@ public:
 		mjtNum v0[3] = { 0, 0, 0 }; // center of mass velocity when the step started
 		mjtNum L0[3] = { 0, 0, 0 }; // angular momentum about the world origin then
 		mjtNum c0[3] = { 0, 0, 0 }; // center of mass then
+		mjtNum w0[3] = { 0, 0, 0 }; // angular velocity then
+		double gravity_scale = 1.0;
 		bool started = false; // a step has run from v0 / L0
 		int far_ticks = 0;
 		Frame P; // the spare's frame on the Godot body (center of mass, principal axes)
@@ -277,6 +279,7 @@ public:
 	std::vector<Coupled> coupled;
 	bool warned_couple_pool_empty = false;
 	int64_t couplings = 0;
+	double last_tick_delta = 0.0; // Godot's physics step of the current tick
 	bool in_threaded_prepare = false; // _threaded_tick: d is the simulation data (writes go to it)
 	Vector3 last_coupling_impulse; // sum of the impulses applied in the last tick (tests, debugging)
 	// Old models, data and specs from swaps, freed off the main thread by the next compile job.
@@ -421,7 +424,7 @@ private:
 	void _add_coupling_slots(mjSpec *p_spec, const std::vector<String> &p_mirror_bodies);
 	void _bind_coupling_slots();
 	void _couple_begin(mjData *p_data);
-	void _couple_end(mjData *p_data);
+	void _couple_end(mjData *p_data, int p_substeps);
 	bool _couple(size_t p_mirror);
 	void _uncouple(size_t p_index);
 	void _uncouple_all();

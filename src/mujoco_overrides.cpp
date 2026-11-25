@@ -1,5 +1,8 @@
 #include "mujoco_overrides.h"
 
+#include <godot_cpp/core/math.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
 #include "mj_util.h"
 #include "mjs_fields.gen.h"
 #include "mujoco_spec.h"
@@ -384,5 +387,60 @@ void set_free_body_mass(mjModel *m, int body, int dof, double mass, const mjtNum
 	}
 }
 
+
+} // namespace godot_mujoco
+
+namespace godot_mujoco {
+
+static const double BOUNCE_TIMECONST = 0.02; // MuJoCo's default contact time constant
+
+// Rebound height ratio (restitution squared) of MuJoCo contacts against the damping ratio, measured
+// with MuJoCo 4.0.1 (time constant 0.02 s, timestep 0.002 s; nearly independent of mass and drop
+// height). Below a damping ratio of 0.15 the contact becomes erratic and can create energy (0.05:
+// a ball rebounds 4.6 times higher than it fell), so restitution is capped at ~0.68 (DECISIONS.md D56).
+static const double BOUNCE_TABLE[][2] = {
+	{ 0.15, 0.460 }, { 0.20, 0.354 }, { 0.25, 0.268 }, { 0.30, 0.205 }, { 0.40, 0.125 },
+	{ 0.50, 0.077 }, { 0.60, 0.046 }, { 0.70, 0.026 }, { 0.80, 0.013 }, { 1.00, 0.0 },
+};
+
+double bounce_damping_ratio(double p_bounce) {
+	double e2 = CLAMP(p_bounce, 0.0, 1.0);
+	e2 *= e2;
+	const int n = sizeof(BOUNCE_TABLE) / sizeof(BOUNCE_TABLE[0]);
+	if (e2 >= BOUNCE_TABLE[0][1]) {
+		static bool warned = false;
+		if (!warned && e2 > BOUNCE_TABLE[0][1] + 1e-6) {
+			warned = true;
+			UtilityFunctions::push_warning(vformat("MuJoCo: a PhysicsMaterial bounce of %.2f is capped at %.2f in MuJoCo contacts (stiffer, less damped contacts become unstable).", p_bounce, Math::sqrt(BOUNCE_TABLE[0][1])));
+		}
+		return BOUNCE_TABLE[0][0];
+	}
+	for (int i = 0; i + 1 < n; i++) {
+		if (e2 <= BOUNCE_TABLE[i][1] && e2 >= BOUNCE_TABLE[i + 1][1]) {
+			double t = (BOUNCE_TABLE[i][1] - e2) / (BOUNCE_TABLE[i][1] - BOUNCE_TABLE[i + 1][1]);
+			return BOUNCE_TABLE[i][0] + t * (BOUNCE_TABLE[i + 1][0] - BOUNCE_TABLE[i][0]);
+		}
+	}
+	return 1.0;
+}
+
+void set_geom_bounce(mjModel *m, int g, double p_bounce) {
+	if (g < 0 || g >= m->ngeom) {
+		return;
+	}
+	bool bouncy = p_bounce > 0;
+	m->geom_priority[g] = bouncy ? 1 : 0;
+	m->geom_solref[mjNREF * g] = BOUNCE_TIMECONST;
+	m->geom_solref[mjNREF * g + 1] = bouncy ? bounce_damping_ratio(p_bounce) : 1.0;
+}
+
+void set_spec_geom_bounce(mjsGeom *g, double p_bounce) {
+	if (p_bounce <= 0) {
+		return;
+	}
+	g->priority = 1;
+	g->solref[0] = BOUNCE_TIMECONST;
+	g->solref[1] = bounce_damping_ratio(p_bounce);
+}
 
 } // namespace godot_mujoco

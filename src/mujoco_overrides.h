@@ -56,4 +56,13 @@ void refresh_body_collision(mjModel *m, int body);
 // identity for those (spares put their frame on the principal axes instead; DECISIONS.md D53).
 void set_free_body_mass(mjModel *m, int body, int dof, double mass, const mjtNum inertia[3], const mjtNum ipos[3], const mjtNum iquat[4]);
 
+// Godot's PhysicsMaterial.bounce (restitution) as MuJoCo contact parameters (DECISIONS.md D56): the
+// contact's damping ratio, from a table measured in MuJoCo (restitution capped at ~0.68, where
+// MuJoCo's contacts stay stable); bounce 0 is MuJoCo's default (damping ratio 1). The geom also gets
+// a higher contact priority, so its parameters (and friction) are used for its contacts, as Godot's
+// material would be. bounce <= 0 restores MuJoCo's defaults.
+double bounce_damping_ratio(double p_bounce);
+void set_geom_bounce(mjModel *m, int g, double p_bounce);
+void set_spec_geom_bounce(mjsGeom *g, double p_bounce);
+
 } // namespace godot_mujoco

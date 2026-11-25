@@ -668,3 +668,22 @@ geoms in MuJoCo. So Godot bodies fell through them and raycasts passed through (
   body collides in MuJoCo with the models' static geoms (Godot doesn't, through the proxy exceptions). A body near
   static geometry alone isn't coupled: static geometry has infinite mass, which Godot resolves exactly.
 - Contact reports find the Godot body through `geom_static` first, whatever MuJoCo body the geom is on.
+
+### D56. Godot's bounce in MuJoCo contacts
+`PhysicsMaterial.bounce` (Godot's restitution) had no effect on contacts MuJoCo resolves; they were always MuJoCo's
+default, critically damped. Now Godot-side geoms with bounce > 0 (shared statics, mirrors compiled in, adopted and
+coupled spares) get contact priority 1 (their parameters and friction win, as Godot's material would) and a damping
+ratio from a table measured in MuJoCo 4.0.1: the rebound ratio (e²) depends on the damping ratio and hardly on mass,
+drop height or timestep. The simple spring formula is off by up to 30%, and below a damping ratio of 0.15 MuJoCo's
+contact turns erratic and creates energy (0.05: a ball rebounds 4.6 times higher than it fell), so restitution is
+capped at ~0.68 (rebound 0.46), with a warning.
+- **Coupling had to carry the contact's compression.** The spare restarts each tick from the Godot body, and Godot
+  integrated the body over the tick with the final velocity only, so the compression MuJoCo built up (its stored
+  elastic energy) was lost: a coupled ball barely bounced. Now, after a contact, the body is placed so that Godot's
+  own step lands it on the spare's end pose (using Godot's step, 16.7 ms, not MuJoCo's 8 or 9 substeps); the spare
+  feels the body's gravity and gravity's impulse is taken out of what goes back to Godot; the torque impulse is
+  computed from the body's state after the placement, so angular momentum stays exact. Threaded, the placement is
+  skipped (Godot has already stepped).
+- Measured (`tests/restitution`, drop from 1 m, rebound/drop for bounce 0.3/0.5/0.65/0.9): MuJoCo ball on a Godot
+  floor 0.08/0.23/0.38/0.44, Godot ball on a MuJoCo slab (coupled) 0.08/0.22/0.41/0.43, Godot alone
+  0.09/0.25/0.43/0.82.

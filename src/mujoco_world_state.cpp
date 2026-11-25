@@ -1647,6 +1647,7 @@ void MujocoWorldState::physics_tick(double p_delta) {
 }
 
 void MujocoWorldState::_physics_tick(double p_delta) {
+	last_tick_delta = p_delta;
 	poll_static();
 	if (!ensure_compiled()) {
 		return;
@@ -1730,7 +1731,7 @@ void MujocoWorldState::_advance(int p_substeps) {
 	if (p_substeps > 0) {
 		mj_forward(m, d);
 	}
-	_couple_end(d);
+	_couple_end(d, p_substeps);
 	_drive_adopted();
 	// Applied forces act for one tick, like RigidBody3D.apply_force (SPEC §5.4).
 	mju_zero(d->xfrc_applied, 6 * m->nbody);

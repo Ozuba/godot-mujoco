@@ -1,4 +1,5 @@
 #include "mujoco_static.h"
+#include "mujoco_overrides.h"
 
 #include "mj_util.h"
 
@@ -82,6 +83,7 @@ struct ShapeContext {
 	uint32_t layer, mask;
 	double friction;
 	ObjectID owner;
+	double bounce;
 	bool allow_world_only; // height maps and planes: static geometry only
 	GodotShareResult *r;
 };
@@ -99,6 +101,7 @@ static void add_shape(ShapeContext &ctx, const Ref<Shape3D> &shape, const Transf
 		g->contype = (int)ctx.layer;
 		g->conaffinity = (int)ctx.mask;
 		g->friction[0] = ctx.friction;
+		set_spec_geom_bounce(g, ctx.bounce);
 		g->group = 5;
 		r.geoms.push_back({ name, ctx.owner });
 		return g;
@@ -238,7 +241,7 @@ static void add_shape(ShapeContext &ctx, const Ref<Shape3D> &shape, const Transf
 
 void add_godot_shapes(mjSpec *p_spec, mjsBody *p_body, const std::vector<ShapeDesc> &p_shapes, const String &p_prefix, PackedStringArray &r_warnings) {
 	GodotShareResult r;
-	ShapeContext ctx{ p_spec, p_body, 0, 0, 1.0, ObjectID(), false, &r };
+	ShapeContext ctx{ p_spec, p_body, 0, 0, 1.0, ObjectID(), 0.0, false, &r };
 	for (size_t i = 0; i < p_shapes.size(); i++) {
 		if (p_shapes[i].shape.is_valid()) {
 			add_shape(ctx, p_shapes[i].shape, p_shapes[i].local, vformat("%s/%d", p_prefix, (int64_t)i), vformat("shape %d of an exact adoption slot", (int64_t)i));
@@ -292,21 +295,23 @@ void share_godot_bodies(mjSpec *p_spec, Node *p_root, uint64_t p_world_id, const
 		watch.check_transform = role == GodotRole::STATIC;
 		r.watched.push_back(watch);
 
-		double friction = 1.0;
+		double friction = 1.0, bounce = 0.0;
 		if (StaticBody3D *sb = Object::cast_to<StaticBody3D>(co)) {
 			if (sb->get_physics_material_override().is_valid()) {
 				friction = sb->get_physics_material_override()->get_friction();
+				bounce = sb->get_physics_material_override()->get_bounce();
 			}
 		} else if (RigidBody3D *rb = Object::cast_to<RigidBody3D>(co)) {
 			if (rb->get_physics_material_override().is_valid()) {
 				friction = rb->get_physics_material_override()->get_friction();
+				bounce = rb->get_physics_material_override()->get_bounce();
 			}
 		}
 		if (role == GodotRole::STATIC && !statics) {
 			statics = mjs_addBody(world, nullptr);
 			mjs_setName(statics->element, "__static");
 		}
-		ShapeContext ctx{ p_spec, role == GodotRole::STATIC ? statics : world, layer, co->get_collision_mask(), friction, ObjectID(co->get_instance_id()), role == GodotRole::STATIC, &r };
+		ShapeContext ctx{ p_spec, role == GodotRole::STATIC ? statics : world, layer, co->get_collision_mask(), friction, ObjectID(co->get_instance_id()), bounce, role == GodotRole::STATIC, &r };
 		Transform3D body_inv;
 		String prefix;
 		if (role == GodotRole::MIRROR) {

@@ -224,6 +224,13 @@ def main():
     add("Static geoms in MuJoCo models", {"passed": all(x.get("passed") for x in sm)},
         "a Godot ball rests on an MJCF worldbody table at %.3f m (top 0.55 + r 0.05); raycasts hit it at %.3f m, collider %s" % (
             sm[0].get("ball_y", 0), sm[0].get("ray_hit_y", 0), (sm[0].get("ray_collider", "") or "").split(":")[0]))
+    rr = {}
+    for c in ("mujoco_ball", "godot_ball", "godot_ref"):
+        for b in ("0", "0.5", "0.9"):
+            rr[(c, b)] = run_test("restitution", ["--case=" + c, "--bounce=" + b])
+    add("Godot bounce in MuJoCo contacts", {"passed": all(x.get("passed") for x in rr.values())},
+        "rebound / drop for bounce 0.5 and 0.9: MuJoCo ball on Godot floor %.2f, %.2f; Godot ball on MuJoCo slab %.2f, %.2f; Godot alone %.2f, %.2f (MuJoCo capped at 0.46)" % tuple(
+            rr[(c, b)].get("rebound_ratio", -1) for c in ("mujoco_ball", "godot_ball", "godot_ref") for b in ("0.5", "0.9")))
     r = run_test("perturb")
     add("Mouse drag (MujocoPerturber), monitors", r, "box held at the cursor by %.2f N (weight 9.81), arm link pulled with %.0f N, Godot box lifted to %.2f m; monitors %s" % (
         r.get("force_close_to_weight", 0), (r.get("arm_pulled") or [0, 0])[1], r.get("godot_box_lifted", 0), r.get("monitors_registered")) if "force_close_to_weight" in r else "")

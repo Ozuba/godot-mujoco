@@ -362,6 +362,10 @@ static void slot_dynamics(const mjModel *m, const mjData *d, const mjtNum *qpos,
 	mju_add3(v_com, qvel, wxo);
 }
 
+static double body_bounce(RigidBody3D *rb) {
+	return rb && rb->get_physics_material_override().is_valid() ? (double)rb->get_physics_material_override()->get_bounce() : 0.0;
+}
+
 // A Godot rigid body's mass properties and state, in double precision (SPEC §7.5).
 struct GodotBodyState {
 	Frame f; // body origin pose
@@ -554,6 +558,7 @@ bool MujocoWorldState::_adopt(Node *p_body, bool p_report_failure) {
 		m->geom_contype[g] = (int)rb->get_collision_layer();
 		m->geom_conaffinity[g] = (int)rb->get_collision_mask();
 		m->geom_friction[3 * g] = friction;
+		set_geom_bounce(m, g, body_bounce(rb));
 		if (g < (int)geom_static.size()) {
 			geom_static[g] = node_id; // contacts report the Godot body
 		}
@@ -653,6 +658,7 @@ void MujocoWorldState::_release_index(size_t p_index, bool p_emit) {
 		for (int g = m->body_geomadr[b]; g < m->body_geomadr[b] + m->body_geomnum[b]; g++) {
 			m->geom_contype[g] = 0;
 			m->geom_conaffinity[g] = 0;
+			set_geom_bounce(m, g, 0.0);
 			if (g < (int)geom_static.size()) {
 				geom_static[g] = ObjectID();
 			}
@@ -880,6 +886,7 @@ void MujocoWorldState::_restore_adopted(const std::vector<AdoptCarry> &p_carry) 
 			m->geom_contype[g] = c.contype;
 			m->geom_conaffinity[g] = c.conaffinity;
 			m->geom_friction[3 * g] = c.friction;
+			set_geom_bounce(m, g, body_bounce(rb));
 			if (g < (int)geom_static.size()) {
 				geom_static[g] = c.a.node;
 			}
@@ -1091,10 +1098,13 @@ bool MujocoWorldState::_couple(size_t p_mirror) {
 	m->geom_contype[s.geom] = (int)mi.layer;
 	m->geom_conaffinity[s.geom] = (int)mi.mask;
 	m->geom_friction[3 * s.geom] = friction;
+	set_geom_bounce(m, s.geom, body_bounce(rb));
 	if (s.geom < (int)geom_static.size()) {
 		geom_static[s.geom] = mi.node; // contacts report the Godot body
 	}
-	write_slot_mass(m, b, s.dof, g, 1.0);
+	// The spare feels the body's gravity, so its contact dynamics are the body's; gravity's impulse is
+	// taken out of what goes back to Godot, which applies its own.
+	write_slot_mass(m, b, s.dof, g, 1.0 - rb->get_gravity_scale());
 	refresh_body_collision(m, b);
 
 	// Its massless mirror stops colliding meanwhile.
@@ -1112,6 +1122,7 @@ bool MujocoWorldState::_couple(size_t p_mirror) {
 	c.slot = slot;
 	c.mass = g.mass;
 	c.P = g.P;
+	c.gravity_scale = rb->get_gravity_scale();
 	c.radius = fit.local.origin.length() + mju_norm3(fit.size);
 	// Godot stops resolving its contacts with the robots' proxies and the adopted bodies: MuJoCo
 	// resolves them, with both masses.
@@ -1151,6 +1162,7 @@ void MujocoWorldState::_uncouple(size_t p_index) {
 		}
 		m->geom_contype[s.geom] = 0;
 		m->geom_conaffinity[s.geom] = 0;
+		set_geom_bounce(m, s.geom, 0.0);
 		if (s.geom < (int)geom_static.size()) {
 			geom_static[s.geom] = ObjectID();
 		}
@@ -1220,6 +1232,7 @@ void MujocoWorldState::_couple_begin(mjData *p_data) {
 		slot_dynamics(m, p_data, qpos, qvel, s.body, com, vcom, w, Iw);
 		mju_copy3(c.v0, vcom);
 		mju_copy3(c.c0, com);
+		mju_copy3(c.w0, w);
 		momentum(c.mass, com, vcom, Iw, w, P, c.L0); // about the world origin
 		c.started = true;
 	}
@@ -1227,7 +1240,7 @@ void MujocoWorldState::_couple_begin(mjData *p_data) {
 
 // After a step: the spares' momentum changes (contacts with MuJoCo bodies only) go back to their
 // Godot bodies as impulses, before Godot's physics step. Bodies that moved away are uncoupled.
-void MujocoWorldState::_couple_end(mjData *p_data) {
+void MujocoWorldState::_couple_end(mjData *p_data, int p_substeps) {
 	last_coupling_impulse = Vector3();
 	if (coupled.empty() || !m || !p_data) {
 		return;
@@ -1244,27 +1257,87 @@ void MujocoWorldState::_couple_end(mjData *p_data) {
 		}
 		const CoupleSlot &s = couple_slots[c.slot];
 		if (c.started) {
-			// The spare's change of momentum over the step, linear and angular about the world origin.
-			// The Godot body receives the same: a central impulse J and a torque impulse T, with T
-			// accounting for where J is applied (the body's current center of mass), so the angular
-			// momentum both engines see is conserved exactly, threaded too.
-			mjtNum com[3], vcom[3], w[3], Iw[9], P1[3], L1[3], J[3], dL[3], capp[3], cxJ[3];
+			// The spare's change of momentum over the step, less gravity's (Godot applies its own):
+			// linear J, and angular about the world origin dL.
+			double T = p_substeps * m->opt.timestep;
+			mjtNum com[3], vcom[3], w[3], Iw[9], P1[3], L1[3], J[3], dL[3], G[3], cm[3], Lg[3];
 			slot_dynamics(m, p_data, p_data->qpos + s.qpos, p_data->qvel + s.dof, s.body, com, vcom, w, Iw);
 			momentum(c.mass, com, vcom, Iw, w, P1, L1);
 			for (int k = 0; k < 3; k++) {
-				J[k] = c.mass * (vcom[k] - c.v0[k]);
+				G[k] = c.mass * c.gravity_scale * m->opt.gravity[k] * T;
+				cm[k] = 0.5 * (c.c0[k] + com[k]);
 			}
-			mju_copy3(capp, c.c0);
-			if (PhysicsDirectBodyState3D *st = ps->body_get_direct_state(c.rid)) {
-				vec_to_mj(st->get_transform().origin + st->get_center_of_mass(), capp);
-			}
-			mju_cross(cxJ, capp, J);
+			mju_cross(Lg, cm, G);
 			for (int k = 0; k < 3; k++) {
-				dL[k] = L1[k] - c.L0[k] - cxJ[k];
+				J[k] = c.mass * (vcom[k] - c.v0[k]) - G[k];
+				dL[k] = L1[k] - c.L0[k] - Lg[k];
 			}
-			if (mju_norm3(J) > 0 || mju_norm3(dL) > 0) {
+			if (mju_norm3(J) > 1e-12 || mju_norm3(dL) > 1e-12) {
+				PhysicsDirectBodyState3D *st = ps->body_get_direct_state(c.rid);
+				// Where the body will be when Godot applies the impulses: unthreaded, placed so that
+				// Godot's step ends where MuJoCo's spare did (the contact's compression, its stored
+				// elastic energy, carries into the next tick); threaded, where Godot has it now.
+				mjtNum cnew[3], Inew[9];
+				mju_copy3(cnew, c.c0);
+				mju_copy(Inew, Iw, 9);
+				if (!d_back) {
+					// Godot's step (16.7 ms at 60 Hz), not MuJoCo's (8 or 9 substeps of 2 ms), so that
+					// Godot's integration lands the body on the spare's end pose exactly.
+					double Tg = last_tick_delta > 0 ? last_tick_delta : T;
+					Frame end;
+					mju_copy3(end.pos, p_data->qpos + s.qpos);
+					mju_copy4(end.quat, p_data->qpos + s.qpos + 3);
+					Frame body = end.mul(c.P.inverse()); // the Godot body's origin pose at the end
+					mjtNum wn = mju_norm3(w);
+					if (wn * T > 1e-12) {
+						mjtNum axis[3] = { w[0] / wn, w[1] / wn, w[2] / wn }, back[4], q[4], Rb[9], tmp[9];
+						mju_axisAngle2Quat(back, axis, -wn * Tg);
+						mju_mulQuat(q, back, body.quat);
+						mju_normalize4(q);
+						// The origin turns about the center of mass: keep the center of mass where it is.
+						mjtNum off[3], off2[3], R0[9], R1[9];
+						mju_quat2Mat(R0, body.quat);
+						mju_quat2Mat(R1, q);
+						mju_mulMatVec3(off, R0, c.P.pos);
+						mju_mulMatVec3(off2, R1, c.P.pos);
+						for (int k = 0; k < 3; k++) {
+							body.pos[k] += off[k] - off2[k];
+						}
+						mju_copy4(body.quat, q);
+						mju_quat2Mat(Rb, back);
+						mju_mulMatMat(tmp, Rb, Iw, 3, 3, 3);
+						mju_mulMatMatT(Inew, tmp, Rb, 3, 3, 3);
+					}
+					for (int k = 0; k < 3; k++) {
+						body.pos[k] -= vcom[k] * Tg;
+						cnew[k] = com[k] - vcom[k] * Tg;
+					}
+					ps->body_set_state(c.rid, PhysicsServer3D::BODY_STATE_TRANSFORM, xform_from_quat(body.pos, body.quat));
+				} else if (st) {
+					vec_to_mj(st->get_transform().origin + st->get_center_of_mass(), cnew);
+				}
+				// Torque impulse from the body's state where it's applied, so Godot's angular momentum
+				// becomes exactly L0 + dL: T = L0 + dL - Inew w0 - cnew x (m v0 + J).
+				mjtNum target[3], Iw0[3], p_after[3], cxp[3], Timp[3];
+				mju_mulMatVec3(Iw0, Inew, c.w0);
+				for (int k = 0; k < 3; k++) {
+					target[k] = c.L0[k] + dL[k];
+					p_after[k] = c.mass * c.v0[k] + J[k];
+				}
+				if (!d_back) {
+					mju_cross(cxp, cnew, p_after);
+					for (int k = 0; k < 3; k++) {
+						Timp[k] = target[k] - Iw0[k] - cxp[k];
+					}
+				} else {
+					// Threaded: Godot has stepped since; apply the change, about where J lands.
+					mju_cross(cxp, cnew, J);
+					for (int k = 0; k < 3; k++) {
+						Timp[k] = dL[k] - cxp[k];
+					}
+				}
 				ps->body_apply_central_impulse(c.rid, vec_from_mj(J));
-				ps->body_apply_torque_impulse(c.rid, vec_from_mj(dL));
+				ps->body_apply_torque_impulse(c.rid, vec_from_mj(Timp));
 				last_coupling_impulse += vec_from_mj(J);
 			}
 			c.started = false;
