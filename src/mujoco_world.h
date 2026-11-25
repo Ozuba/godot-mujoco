@@ -13,6 +13,10 @@ namespace godot_mujoco {
 
 using namespace godot;
 
+// World-level equality constraints between bodies of any instances (also used by MujocoWeld3D).
+Ref<MujocoEquality> add_world_equality(MujocoWorldState *s, int p_type, const Ref<MujocoBody> &p_a, const Ref<MujocoBody> &p_b);
+void remove_world_equality(MujocoWorldState *s, const Ref<MujocoEquality> &p_equality);
+
 class MujocoWorld : public Node {
 	GDCLASS(MujocoWorld, Node)
 

@@ -1238,6 +1238,27 @@ void MujocoWorldState::_finish_compile() {
 			saved.push_back(std::move(s));
 		}
 	}
+	// Equality constraints keep their on/off state and their data (MujocoEquality.activate() rewrites
+	// the anchor), matched by world name; otherwise a recompile would drop a held object.
+	struct SavedEquality {
+		String name;
+		mjtByte active;
+		mjtNum data[mjNEQDATA];
+	};
+	std::vector<SavedEquality> saved_eq;
+	if (m && d && !editor) {
+		for (int e = 0; e < m->neq; e++) {
+			const char *nm = mj_id2name(m, mjOBJ_EQUALITY, e);
+			if (!nm || !nm[0]) {
+				continue;
+			}
+			SavedEquality se;
+			se.name = String::utf8(nm);
+			se.active = d->eq_active[e];
+			mju_copy(se.data, m->eq_data + mjNEQDATA * e, mjNEQDATA);
+			saved_eq.push_back(se);
+		}
+	}
 
 	std::vector<ObjectID> old_mirror_nodes;
 	for (const Mirror &mi : mirrors) {
@@ -1500,6 +1521,13 @@ void MujocoWorldState::_finish_compile() {
 		}
 		if (!restored) {
 			apply_initial_state(b, b.node->get_keyframe(), true);
+		}
+	}
+	for (const SavedEquality &se : saved_eq) {
+		int e = mj_name2id(m, mjOBJ_EQUALITY, se.name.utf8().get_data());
+		if (e >= 0) {
+			d->eq_active[e] = se.active;
+			mju_copy(m->eq_data + mjNEQDATA * e, se.data, mjNEQDATA);
 		}
 	}
 	d->time = old_time;

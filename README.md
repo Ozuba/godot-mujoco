@@ -155,7 +155,11 @@ rod.size = PackedFloat64Array([0.02, 0, 0])   # packed arrays keep double precis
   `get_bias_forces()`, `inverse_dynamics(qacc)`, `set_generalized_forces(tau)`, `get_center_of_mass()`. Enough for
   operational-space control, Jacobian IK and computed-torque control in GDScript.
 - **Equality constraints:** `instance.equality("name")` for a model's welds and connects (`active`, `data`), and
-  `world.add_weld(body_a, body_b)` / `add_connect` between bodies of different instances (one recompile).
+  `world.add_weld(body_a, body_b)` / `add_connect` between bodies of different instances (one recompile). In
+  scenes, a `MujocoWeld3D` node does the same: point `node_a` / `node_b` at attachments or instances and toggle
+  `active` (for example to hold a grasped object).
+- **Contacts in the Node dock:** `MujocoAttachment3D.contact_monitor = true` emits `contact_started(other)` /
+  `contact_ended(other)` for the body it follows.
   `activate()` holds the bodies where they are, for grasping or latching.
 - **Mouse dragging:** add a `MujocoPerturber` node; at runtime Ctrl + left drag pulls any MuJoCo body or Godot
   rigid body toward the cursor with a damped spring (as in MuJoCo's viewer), and the wheel moves the drag plane.

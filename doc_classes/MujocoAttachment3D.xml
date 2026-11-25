@@ -10,9 +10,26 @@
 	</description>
 	<tutorials>
 	</tutorials>
+	<methods>
+		<method name="get_body_handle" qualifiers="const">
+			<return type="MujocoBody" />
+			<description>
+				Returns the [MujocoBody] handle of the followed body, or [code]null[/code] when following a site.
+			</description>
+		</method>
+		<method name="get_site_handle" qualifiers="const">
+			<return type="MujocoSite" />
+			<description>
+				Returns the [MujocoSite] handle of the followed site, or [code]null[/code] when following a body.
+			</description>
+		</method>
+	</methods>
 	<members>
 		<member name="body" type="String" setter="set_body" getter="get_body" default="&quot;&quot;">
 			Name of the body to follow. Set either this or [member site].
+		</member>
+		<member name="contact_monitor" type="bool" setter="set_contact_monitor" getter="get_contact_monitor" default="false">
+			If [code]true[/code], [signal contact_started] and [signal contact_ended] are emitted for the followed body (not for sites), like [member RigidBody3D.contact_monitor]. Off by default because tracking contacts costs time.
 		</member>
 		<member name="offset" type="bool" setter="set_offset" getter="get_offset" default="true">
 			If [code]true[/code], [member offset_transform] is applied on top of the body or site pose.
@@ -24,4 +41,18 @@
 			Name of the site to follow. Set either this or [member body].
 		</member>
 	</members>
+	<signals>
+		<signal name="contact_ended">
+			<param index="0" name="other" type="Object" />
+			<description>
+				Emitted when the followed body stops touching [param other]. Needs [member contact_monitor].
+			</description>
+		</signal>
+		<signal name="contact_started">
+			<param index="0" name="other" type="Object" />
+			<description>
+				Emitted when the followed body starts touching [param other]: a [MujocoBody], or the Godot node of a static, mirrored or adopted body. Needs [member contact_monitor]. Can be connected in the Node dock.
+			</description>
+		</signal>
+	</signals>
 </class>

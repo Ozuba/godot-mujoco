@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoWeld3D" inherits="Node3D" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Welds or connects two MuJoCo bodies, like a Joint3D for MuJoCo.
+	</brief_description>
+	<description>
+		Holds two MuJoCo bodies together: rigidly ([constant TYPE_WELD]) or at a point, free to rotate ([constant TYPE_CONNECT]). Place it in the scene and point [member node_a] and [member node_b] at a [MujocoAttachment3D] following a body, or at a [MujocoModel3D] (its root body, or the one named in [member body_a] / [member body_b]). An empty path is the world, so a single node pins a body in space.
+		The bodies are held at the relative pose they have when the constraint activates: in the scene's layout at startup, or wherever they are when [member active] is set to [code]true[/code]. The node's own transform doesn't matter.
+		Toggling [member active] is the usual way to attach a grasped object rigidly to a gripper:
+		[codeblock]
+		# Weld3D: node_a = Panda/Hand (a MujocoAttachment3D on "hand"), node_b = Crate (a MujocoModel3D)
+		$Weld3D.active = gripper_closed
+		[/codeblock]
+		The constraint is compiled into the world: a weld present at startup costs nothing extra; adding one, or changing its nodes, recompiles the world once in the background. It survives later recompiles. Godot bodies can't be welded; use adoption ([member MujocoModel3D.interaction_radius]) to grasp them.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_equality" qualifiers="const">
+			<return type="MujocoEquality" />
+			<description>
+				Returns the underlying [MujocoEquality] handle (valid after the world compiled), or [code]null[/code] if the node isn't set up.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="active" type="bool" setter="set_active" getter="is_active" default="true">
+			If [code]true[/code], the bodies are held together, at the relative pose they have at the moment it becomes active.
+		</member>
+		<member name="body_a" type="String" setter="set_body_a" getter="get_body_a" default="&quot;&quot;">
+			When [member node_a] is a [MujocoModel3D]: the body to use. Empty: the model's root body.
+		</member>
+		<member name="body_b" type="String" setter="set_body_b" getter="get_body_b" default="&quot;&quot;">
+			When [member node_b] is a [MujocoModel3D]: the body to use. Empty: the model's root body.
+		</member>
+		<member name="node_a" type="NodePath" setter="set_node_a" getter="get_node_a" default="NodePath(&quot;&quot;)">
+			The first body: a [MujocoAttachment3D] following a body, or a [MujocoModel3D]. Empty: the world.
+		</member>
+		<member name="node_b" type="NodePath" setter="set_node_b" getter="get_node_b" default="NodePath(&quot;&quot;)">
+			The second body: a [MujocoAttachment3D] following a body, or a [MujocoModel3D]. Empty: the world.
+		</member>
+		<member name="type" type="int" setter="set_type" getter="get_type" enum="MujocoWeld3D.Type" default="0">
+			Rigid weld, or a point connection that lets the bodies rotate.
+		</member>
+	</members>
+	<constants>
+		<constant name="TYPE_WELD" value="0" enum="Type">
+			The bodies keep their relative position and orientation.
+		</constant>
+		<constant name="TYPE_CONNECT" value="1" enum="Type">
+			The bodies keep a common point (a ball joint) and rotate freely about it.
+		</constant>
+	</constants>
+</class>

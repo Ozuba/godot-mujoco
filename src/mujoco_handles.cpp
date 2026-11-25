@@ -774,23 +774,30 @@ void MujocoEquality::activate(bool p_hold_current_pose) {
 		r.w->wait_for_model_write();
 		const mjData *d = r.w->data_for_caller();
 		int b1 = r.m->eq_obj1id[r.id], b2 = r.m->eq_obj2id[r.id];
-		// The weld point at body 1's origin: anchored there (in body 2's frame), zero relative
-		// position, relative orientation q1^-1 q2. Anchored at body 2's origin instead (MuJoCo's
-		// default), a weld to a distant body sags along the lever (D60).
-		mjtNum q1i[4], q2i[4], dp[3], at[3], qr[4];
+		// The constraint point P is the lighter body's center of mass (the world counts as infinitely
+		// heavy): the position part then holds that body's weight directly. Anywhere else, its weight
+		// acts on a lever that only the soft orientation part resists, and a held object swings
+		// (measured: 0.6 m away, 0.65 m of drift; at P, 0.4 mm; D63 corrects D60).
+		// Weld data: [0:3] P in body 2's frame, [3:6] P in body 1's frame, [6:10] q1^-1 q2.
+		// Connect data: [0:3] P in body 1's frame, [3:6] P in body 2's frame.
+		auto heavy = [&](int b) { return b == 0 ? INFINITY : r.m->body_subtreemass[b]; };
+		const mjtNum *P = d->xipos + 3 * (heavy(b2) <= heavy(b1) ? b2 : b1);
+		mjtNum q1i[4], q2i[4], dp[3], in1[3], in2[3], qr[4];
 		mju_negQuat(q1i, d->xquat + 4 * b1);
 		mju_negQuat(q2i, d->xquat + 4 * b2);
-		mju_sub3(dp, d->xpos + 3 * b1, d->xpos + 3 * b2);
-		mju_rotVecQuat(at, dp, q2i); // body 1's origin in body 2's frame
+		mju_sub3(dp, P, d->xpos + 3 * b1);
+		mju_rotVecQuat(in1, dp, q1i);
+		mju_sub3(dp, P, d->xpos + 3 * b2);
+		mju_rotVecQuat(in2, dp, q2i);
 		mjtNum *data = r.m->eq_data + mjNEQDATA * r.id;
 		if (t == mjEQ_WELD) {
-			mju_copy3(data, at);
-			mju_zero3(data + 3);
+			mju_copy3(data, in2);
+			mju_copy3(data + 3, in1);
 			mju_mulQuat(qr, q1i, d->xquat + 4 * b2);
 			mju_copy4(data + 6, qr);
 		} else {
-			mju_zero3(data); // anchor at body 1's origin...
-			mju_copy3(data + 3, at); // ...which is here in body 2
+			mju_copy3(data, in1);
+			mju_copy3(data + 3, in2);
 		}
 	}
 	set_active(true);

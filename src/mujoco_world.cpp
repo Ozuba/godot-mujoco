@@ -111,7 +111,7 @@ SETTER(coupling_pool, const Dictionary &, coupling_pool, true)
 // which a single MJCF can't express: a weld holds two bodies at a relative pose, a connect at a
 // point. Added inactive; they take effect after the next recompile (in the background; the handle's
 // is_valid() turns true), then activate() holds the bodies where they are (DECISIONS.md D60).
-static Ref<MujocoEquality> add_world_equality(MujocoWorld *p_world, MujocoWorldState *s, int p_type, const Ref<MujocoBody> &p_a, const Ref<MujocoBody> &p_b) {
+Ref<MujocoEquality> add_world_equality(MujocoWorldState *s, int p_type, const Ref<MujocoBody> &p_a, const Ref<MujocoBody> &p_b) {
 	ERR_FAIL_NULL_V(s, Ref<MujocoEquality>());
 	ERR_FAIL_COND_V_MSG(p_a.is_null() && p_b.is_null(), Ref<MujocoEquality>(), "MujocoWorld: an equality needs at least one body.");
 	MujocoWorldState::WorldEquality we;
@@ -136,15 +136,18 @@ static Ref<MujocoEquality> add_world_equality(MujocoWorld *p_world, MujocoWorldS
 }
 
 Ref<MujocoEquality> MujocoWorld::add_weld(const Ref<MujocoBody> &p_a, const Ref<MujocoBody> &p_b) {
-	return add_world_equality(this, _state(), mjEQ_WELD, p_a, p_b);
+	return add_world_equality(_state(), mjEQ_WELD, p_a, p_b);
 }
 
 Ref<MujocoEquality> MujocoWorld::add_connect(const Ref<MujocoBody> &p_a, const Ref<MujocoBody> &p_b) {
-	return add_world_equality(this, _state(), mjEQ_CONNECT, p_a, p_b);
+	return add_world_equality(_state(), mjEQ_CONNECT, p_a, p_b);
 }
 
 void MujocoWorld::remove_equality(const Ref<MujocoEquality> &p_equality) {
-	MujocoWorldState *s = _state();
+	remove_world_equality(_state(), p_equality);
+}
+
+void remove_world_equality(MujocoWorldState *s, const Ref<MujocoEquality> &p_equality) {
 	ERR_FAIL_COND(!s || p_equality.is_null());
 	auto &v = s->world_equalities;
 	for (size_t i = 0; i < v.size(); i++) {

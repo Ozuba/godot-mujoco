@@ -29,7 +29,7 @@
 			<param index="0" name="body_a" type="MujocoBody" />
 			<param index="1" name="body_b" type="MujocoBody" />
 			<description>
-				Adds a weld equality constraint between [param body_a] and [param body_b] (they can belong to different instances, for example a gripper and an object) and returns its handle. Recompiles the world once; the constraint starts inactive. [method MujocoEquality.activate] holds the bodies at their current relative pose.
+				Adds a weld equality constraint between [param body_a] and [param body_b] (they can belong to different instances, for example a gripper and an object) and returns its handle. Recompiles the world once; the constraint starts inactive. [method MujocoEquality.activate] holds the bodies at their current relative pose. [MujocoWeld3D] does the same as a node in the scene.
 			[codeblock]
 			weld = world.add_weld(arm.body("hand"), box.body("box"))
 			# later, once weld.is_valid():

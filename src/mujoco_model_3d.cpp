@@ -53,6 +53,16 @@ void MujocoModel3D::_on_model_changed() {
 		world_state->mark_dirty("model changed: " + String(get_name()));
 	}
 	notify_property_list_changed(); // override properties follow the model's elements
+	for (MujocoAttachment3D *a : attachments) {
+		a->notify_property_list_changed(); // their body and site lists
+	}
+}
+
+void MujocoModel3D::_validate_property(PropertyInfo &p_property) const {
+	if (p_property.name == StringName("keyframe") && model.is_valid()) {
+		p_property.hint = PROPERTY_HINT_ENUM_SUGGESTION;
+		p_property.hint_string = String(",").join(model->get_keyframe_names());
+	}
 }
 
 void MujocoModel3D::set_model(const Ref<MujocoModel> &p_model) {

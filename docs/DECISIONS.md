@@ -729,7 +729,8 @@ constraint rows of `efc_pos` must be zero for the current pose) and a hold test:
 body 1's frame, and the anchor must be at body 1's origin (expressed in body 2's frame, with zero relative position);
 anchored at body 2's origin (MuJoCo's default), a weld to a distant body, such as the world, sags along the lever and
 lets the body fall. `tests/dynamics`: an MJCF weld holds a crate to 0.4 mm and releases it; a world weld between the
-Panda's hand and a separate box carries the box through a swing to 0.5 mm.
+Panda's hand and a separate box carries the box through a swing to 0.5 mm. *Corrected by D63:* the right anchor is
+the lighter body's center of mass, not body 1's origin.
 
 ### D61. Coupled bodies pushed through the floor
 Reported: some balls spawned in the demo fell through the floor. `tests/floor_escape` reproduces the demo (a 14 × 0.2 ×
@@ -758,3 +759,35 @@ editor's help like built-in classes. The skeletons come from `--doctool --gdexte
 when re-run after API changes; `tools/check_docs.py` (run by `tools/ci.sh`) fails on anything undocumented. The
 release library leaves the docs out: exported games have no editor. Internal classes (`MujocoServer`, the editor
 plugins) aren't exposed to users and have no page.
+
+### D63. Scene-level conveniences: name dropdowns, attachment contacts, MujocoWeld3D
+Making the integration feel like Godot rather than MuJoCo behind a node:
+- **Name dropdowns.** `MujocoAttachment3D.body` / `site` and `MujocoModel3D.keyframe` list the model's names
+  (`PROPERTY_HINT_ENUM_SUGGESTION`, so a name can still be typed before the model is set), refreshed when the model
+  changes. A typo used to fail only at compile time, with an error in the output.
+- **Contact signals on attachments.** `MujocoAttachment3D.contact_monitor` forwards the followed body's
+  `contact_started` / `contact_ended`, so contacts can be wired in the Node dock like `RigidBody3D.body_entered`;
+  handles aren't nodes, so their signals could only be connected from code. `get_body_handle()` / `get_site_handle()`
+  return the handles. The link is re-checked at each compile, because an instance's handle cache is cleared when its
+  model changes.
+- **`MujocoWeld3D`.** A weld or connect between two bodies placed in the scene, like a `Joint3D`: `node_a` / `node_b`
+  are a `MujocoAttachment3D` following a body or a `MujocoModel3D` (root body or `body_a` / `body_b`), empty means
+  the world, and `active` toggles it. It's a world equality (D60) created at `READY`, so a weld in the scene at startup
+  is part of the first compile; it activates as soon as the compiled handle is valid and holds the layout's relative
+  pose. Godot bodies can't be welded (adoption slots are pool bodies); grasping them is adoption's job.
+- **Equality state survives recompiles.** `eq_active` (in `mjData`) and `eq_data` (in `mjModel`, rewritten by
+  `activate()`) were reset by every recompile, so spawning anything dropped a held object. They're now carried over
+  by world name, like joint state.
+- **Weld anchor corrected (D60 was wrong).** D60 anchored the hold point at body 1's origin. That only held in its test
+  because the box sat 12 cm from the hand at the hand's orientation. MuJoCo's weld has a stiff position part at one
+  point and a much softer orientation part, so a body hangs on whatever lever separates it from that point. Measured
+  in plain MuJoCo with differently oriented bodies 0.6 m apart: point at the free body, 0.4 mm of drift over 2 s; at
+  the other body, 0.65 m. The point is now the lighter body's center of mass (the world counts as infinitely heavy),
+  which takes the held body's weight directly in either order. Data layout, from a residual search: weld `[0:3]`
+  point in body 2's frame, `[3:6]` point in body 1's frame, `[6:10]` q1⁻¹q2; connect `[0:3]` in body 1, `[3:6]` in
+  body 2.
+- **Not done: a Debug-menu entry for MuJoCo debug draw.** Dropped at the user's request; `MujocoWorld.debug_draw`
+  stays the way to turn it on.
+`tests/scene_nodes` (threaded too): dropdowns list the Panda's bodies and keyframes; a `MujocoWeld3D` holds a box
+0.6 m from the hand, rotated relative to it, while the arm swings 0.8 rad (1.1 mm) and through a background recompile;
+an attachment on `link6` reports a dropped box arriving and leaving; deactivating lets the box fall.

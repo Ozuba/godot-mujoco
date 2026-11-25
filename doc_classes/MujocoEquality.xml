@@ -18,7 +18,7 @@
 			<return type="void" />
 			<param index="0" name="hold_current_pose" type="bool" default="true" />
 			<description>
-				Turns the constraint on. If [param hold_current_pose] is [code]true[/code] (weld and connect constraints), the bodies are held at their current relative pose instead of the one the model defines, so nothing jumps.
+				Turns the constraint on. If [param hold_current_pose] is [code]true[/code] (weld and connect constraints between bodies), the bodies are held at their current relative pose instead of the one the model defines, so nothing jumps. The constraint point is placed at the lighter body's center of mass, so a held object hangs on the constraint directly rather than on a lever.
 			</description>
 		</method>
 		<method name="get_type" qualifiers="const">

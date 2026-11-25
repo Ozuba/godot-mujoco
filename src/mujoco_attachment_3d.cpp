@@ -37,6 +37,7 @@ void MujocoAttachment3D::_notification(int p_what) {
 			}
 			world_id = -1;
 			has_target_pose = false;
+			_update_contact_link();
 		} break;
 		case NOTIFICATION_LOCAL_TRANSFORM_CHANGED: {
 			// In the editor, moving the attachment edits its offset from the body or site.
@@ -65,6 +66,79 @@ void MujocoAttachment3D::_mj_compiled(const InstanceBinding *b) {
 		return;
 	}
 	world_id = ids[ref_id];
+	_update_contact_link();
+}
+
+// Forwards the followed body's contact signals while contact_monitor is on (runtime only). The
+// instance's handle cache is cleared when its model changes, so the link is checked at each compile.
+void MujocoAttachment3D::_update_contact_link() {
+	Ref<MujocoBody> want;
+	if (contact_monitor && instance && is_inside_tree() && !Engine::get_singleton()->is_editor_hint() && !body.is_empty() && instance->get_world_state()) {
+		want = instance->body(body);
+	}
+	if (want == linked) {
+		return;
+	}
+	Callable started = callable_mp(this, &MujocoAttachment3D::_on_contact_started);
+	Callable ended = callable_mp(this, &MujocoAttachment3D::_on_contact_ended);
+	if (linked.is_valid()) {
+		if (linked->is_connected("contact_started", started)) {
+			linked->disconnect("contact_started", started);
+			linked->disconnect("contact_ended", ended);
+		}
+		// Leave monitoring on if a script connected to the handle itself.
+		if (linked->get_signal_connection_list("contact_started").is_empty() && linked->get_signal_connection_list("contact_ended").is_empty()) {
+			linked->set_contact_monitor(false);
+		}
+	}
+	linked = want;
+	if (linked.is_valid()) {
+		linked->connect("contact_started", started);
+		linked->connect("contact_ended", ended);
+		linked->set_contact_monitor(true);
+	}
+}
+
+void MujocoAttachment3D::_on_contact_started(Object *p_other) {
+	emit_signal("contact_started", p_other);
+}
+
+void MujocoAttachment3D::_on_contact_ended(Object *p_other) {
+	emit_signal("contact_ended", p_other);
+}
+
+void MujocoAttachment3D::set_contact_monitor(bool p_enabled) {
+	contact_monitor = p_enabled;
+	_update_contact_link();
+}
+
+Ref<MujocoBody> MujocoAttachment3D::get_body_handle() const {
+	MujocoModel3D *m = instance ? instance : _find_instance();
+	return (m && !body.is_empty()) ? m->body(body) : Ref<MujocoBody>();
+}
+
+Ref<MujocoSite> MujocoAttachment3D::get_site_handle() const {
+	MujocoModel3D *m = instance ? instance : _find_instance();
+	return (m && !site.is_empty()) ? m->site(site) : Ref<MujocoSite>();
+}
+
+// body and site list the model's names (typing any name still works, e.g. before the model is set).
+void MujocoAttachment3D::_validate_property(PropertyInfo &p_property) const {
+	bool is_body = p_property.name == StringName("body");
+	if (!is_body && p_property.name != StringName("site")) {
+		return;
+	}
+	MujocoModel3D *m = instance ? instance : _find_instance();
+	Ref<MujocoModel> model = m ? m->get_model() : Ref<MujocoModel>();
+	if (model.is_null()) {
+		return;
+	}
+	p_property.hint = PROPERTY_HINT_ENUM_SUGGESTION;
+	PackedStringArray names = is_body ? model->get_body_names() : model->get_site_names();
+	if (is_body) {
+		names.insert(0, "world");
+	}
+	p_property.hint_string = String(",").join(names);
 }
 
 void MujocoAttachment3D::_mj_write_back(const InstanceBinding &b) {
@@ -91,6 +165,7 @@ void MujocoAttachment3D::set_body(const String &p_body) {
 			_mj_write_back(*b);
 		}
 	}
+	_update_contact_link();
 	update_configuration_warnings();
 }
 
@@ -138,8 +213,15 @@ void MujocoAttachment3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_offset_transform"), &MujocoAttachment3D::get_offset_transform);
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "body"), "set_body", "get_body");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "site"), "set_site", "get_site");
+	ClassDB::bind_method(D_METHOD("set_contact_monitor", "enabled"), &MujocoAttachment3D::set_contact_monitor);
+	ClassDB::bind_method(D_METHOD("get_contact_monitor"), &MujocoAttachment3D::get_contact_monitor);
+	ClassDB::bind_method(D_METHOD("get_body_handle"), &MujocoAttachment3D::get_body_handle);
+	ClassDB::bind_method(D_METHOD("get_site_handle"), &MujocoAttachment3D::get_site_handle);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "offset"), "set_offset", "get_offset");
 	ADD_PROPERTY(PropertyInfo(Variant::TRANSFORM3D, "offset_transform", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_offset_transform", "get_offset_transform");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "contact_monitor"), "set_contact_monitor", "get_contact_monitor");
+	ADD_SIGNAL(MethodInfo("contact_started", PropertyInfo(Variant::OBJECT, "other")));
+	ADD_SIGNAL(MethodInfo("contact_ended", PropertyInfo(Variant::OBJECT, "other")));
 }
 
 } // namespace godot_mujoco

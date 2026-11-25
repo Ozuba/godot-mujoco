@@ -246,6 +246,11 @@ def main():
         "Jacobian vs finite differences %.1e; inverse dynamics vs M a %.0e; computed-torque tracking %.1e rad; IK to %.1f mm; MJCF weld holds %.1f mm; world weld carries a box %.1f mm (threaded too)" % (
             max(d0.get("jacobian_matches_fd") or [1]), d0.get("inverse_dynamics_linear_in_M", 1), d0.get("computed_torque_tracks", 1),
             1000 * d0.get("ik_reaches_target", 1), 1000 * abs(d0.get("mjcf_weld_holds", 1)), 1000 * d0.get("world_weld_carries_box", 1)) if "computed_torque_tracks" in d0 else "")
+    sn = [run_test("scene_nodes", ["--threaded=" + t]) for t in ("0", "1")]
+    s0 = sn[0]
+    add("Scene nodes: name dropdowns, weld node, attachment contacts", {"passed": all(x.get("passed") for x in sn)},
+        "MujocoWeld3D holds a box 0.6 m from the hand while swinging (%.1f mm) and through a recompile (%.1f mm), releases; attachment contact signals; body/keyframe dropdowns (threaded too)" % (
+            1000 * s0.get("weld_holds_while_swinging", 1), 1000 * s0.get("weld_survives_recompile", 1)) if "weld_survives_recompile" in s0 and not isinstance(s0.get("weld_survives_recompile"), bool) else "")
     jolt3 = '3d/physics_engine="Jolt Physics"\n'
     fe = [run_test("floor_escape", ["--seed=" + sd, "--fast=" + f, "--floor=0.2", "--ccd=0"], override="[physics]\n" + jolt3) for sd in ("1", "2") for f in ("0", "1")]
     add("Balls around robots stay above the floor (Jolt)", {"passed": all(x.get("passed") for x in fe)},
