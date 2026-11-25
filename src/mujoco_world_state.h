@@ -70,6 +70,7 @@ struct WorldSettings {
 // reference model to ids in the world model.
 struct InstanceBinding {
 	MujocoModel3D *node = nullptr;
+	mjSpec *plan_copy = nullptr; // the compile job's copy of its spec (owned by the job), for isolation
 	Ref<MujocoModel> model;
 	const mjModel *ref = nullptr;
 	std::shared_ptr<mjModel> ref_hold; // keeps the model's shared reference model alive while bound
@@ -217,6 +218,9 @@ public:
 		std::vector<std::pair<String, ObjectID>> static_geoms;
 		std::vector<MirrorRecord> mirror_records;
 		std::vector<MujocoModel3D *> order, failed;
+		// Instances whose spec doesn't compile on its own with the world's options, found after the
+		// combined compile failed (DECISIONS.md D57).
+		std::vector<std::pair<MujocoModel3D *, String>> culprits;
 		String errors, reason;
 		uint64_t t0 = 0;
 		bool editor = false;
@@ -279,6 +283,17 @@ public:
 	std::vector<Coupled> coupled;
 	bool warned_couple_pool_empty = false;
 	int64_t couplings = 0;
+	// Instances left out of the world because they don't compile (DECISIONS.md D57), until their model,
+	// overrides or the world's options change.
+	struct Isolation {
+		uint64_t revision = 0;
+		String overrides;
+		String options;
+		String error;
+	};
+	HashMap<ObjectID, Isolation> isolated;
+	String _options_key() const;
+	void _find_culprits(CompileJob &p_job);
 	double last_tick_delta = 0.0; // Godot's physics step of the current tick
 	bool in_threaded_prepare = false; // _threaded_tick: d is the simulation data (writes go to it)
 	Vector3 last_coupling_impulse; // sum of the impulses applied in the last tick (tests, debugging)

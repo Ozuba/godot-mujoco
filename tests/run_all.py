@@ -231,6 +231,9 @@ def main():
     add("Godot bounce in MuJoCo contacts", {"passed": all(x.get("passed") for x in rr.values())},
         "rebound / drop for bounce 0.5 and 0.9: MuJoCo ball on Godot floor %.2f, %.2f; Godot ball on MuJoCo slab %.2f, %.2f; Godot alone %.2f, %.2f (MuJoCo capped at 0.46)" % tuple(
             rr[(c, b)].get("rebound_ratio", -1) for c in ("mujoco_ball", "godot_ball", "godot_ref") for b in ("0.5", "0.9")))
+    r = run_test("isolation")
+    add("A failing model is left out, the rest runs", r, "Panda keeps running (%s instance, %.2f s simulated) while a soft body that rejects the implicit integrator is left out with its error; Euler brings it back (%s instances)" % (
+        (r.get("arm_runs") or [0, 0])[0], (r.get("arm_runs") or [0, 0])[1], r.get("soft_back_with_euler")) if "arm_runs" in r else "")
     r = run_test("perturb")
     add("Mouse drag (MujocoPerturber), monitors", r, "box held at the cursor by %.2f N (weight 9.81), arm link pulled with %.0f N, Godot box lifted to %.2f m; monitors %s" % (
         r.get("force_close_to_weight", 0), (r.get("arm_pulled") or [0, 0])[1], r.get("godot_box_lifted", 0), r.get("monitors_registered")) if "force_close_to_weight" in r else "")

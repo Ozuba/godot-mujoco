@@ -423,13 +423,42 @@ void MujocoWorldState::initial_state_changed(MujocoModel3D *p_node) {
 }
 
 void MujocoWorldState::settings_changed(bool p_needs_recompile) {
-	if (p_needs_recompile || !m) {
+	if (p_needs_recompile || !m || !isolated.is_empty()) { // isolated instances may compile with new options
 		mark_dirty("world settings");
 		return;
 	}
 	_resolve_settings();
 	settings.write_options(m->opt);
 	_update_gravity();
+}
+
+String MujocoWorldState::_options_key() const {
+	return vformat("%d/%d/%d/%d/%f/%f/%f", settings.integrator, settings.solver, settings.cone, settings.iterations, settings.timestep, settings.impratio, settings.tolerance);
+}
+
+// Runs on the compile worker after the combined compile failed: compiles each instance's spec on
+// its own with the world's options, to find the ones that fail by themselves.
+void MujocoWorldState::_find_culprits(CompileJob &p_job) {
+	if (p_job.bindings.size() < 2 || !p_job.root) {
+		return;
+	}
+	for (InstanceBinding &b : p_job.bindings) {
+		if (b.plan_failed || !b.plan_copy) {
+			continue;
+		}
+		mjSpec *t = mj_copySpec(b.plan_copy);
+		if (!t) {
+			continue;
+		}
+		t->option = p_job.root->option;
+		mjModel *tm = mj_compile(t, &vfs);
+		if (tm) {
+			mj_deleteModel(tm);
+		} else {
+			p_job.culprits.push_back({ b.node, String::utf8(mjs_getError(t)) });
+		}
+		mj_deleteSpec(t);
+	}
 }
 
 void MujocoWorldState::_resolve_settings() {
@@ -667,6 +696,9 @@ void MujocoWorldState::_compile() {
 	_free_garbage();
 	_build_instances(job);
 	job.m = job.bindings.empty() ? nullptr : mj_compile(job.root, &vfs);
+	if (!job.m) {
+		_find_culprits(job);
+	}
 	job.done = true;
 	_finish_compile();
 }
@@ -683,6 +715,9 @@ void MujocoWorldState::_start_background_compile() {
 		_free_garbage(); // the previous swap's model, off the main thread
 		_build_instances(job);
 		job.m = mj_compile(job.root, &vfs);
+		if (!job.m) {
+			_find_culprits(job);
+		}
 		job.done = true;
 	});
 }
@@ -709,6 +744,7 @@ void MujocoWorldState::_prepare_compile() {
 	job.mirror_records.clear();
 	job.order.clear();
 	job.failed.clear();
+	job.culprits.clear();
 	job.errors = String();
 	job.t0 = Time::get_singleton()->get_ticks_usec();
 	job.editor = Engine::get_singleton()->is_editor_hint();
@@ -747,8 +783,17 @@ void MujocoWorldState::_prepare_compile() {
 		failed.push_back(node);
 	};
 
+	String options_key = _options_key();
 	for (MujocoModel3D *node : order) {
 		Ref<MujocoModel> model = node->get_model();
+		if (Isolation *iso = isolated.getptr(ObjectID(node->get_instance_id()))) {
+			bool same = model.is_valid() && iso->revision == model->get_revision() && iso->overrides == String(Variant(node->get_overrides())) && iso->options == options_key;
+			if (same) {
+				fail(node, iso->error + " (left out of the world until its model, overrides or the world's options change)");
+				continue;
+			}
+			isolated.erase(ObjectID(node->get_instance_id()));
+		}
 		if (model.is_null()) {
 			continue;
 		}
@@ -1016,6 +1061,7 @@ void MujocoWorldState::_build_instances(CompileJob &p_job) {
 			continue;
 		}
 		mjSpec *copy = b.model->copy_attach_spec();
+		b.plan_copy = copy;
 		if (!copy) {
 			b.plan_failed = true;
 			p_job.errors += vformat("Instance '%s': could not copy the model spec.\n", b.plan_name);
@@ -1200,6 +1246,24 @@ void MujocoWorldState::_finish_compile() {
 		}
 	}
 
+	std::vector<std::pair<MujocoModel3D *, String>> culprits = std::move(job.culprits);
+	if (!m && !culprits.empty() && culprits.size() < bindings.size()) {
+		// Only some instances fail on their own: leave them out and compile the rest right away.
+		String key = _options_key();
+		for (const std::pair<MujocoModel3D *, String> &c : culprits) {
+			Isolation iso;
+			iso.revision = c.first->get_model().is_valid() ? c.first->get_model()->get_revision() : 0;
+			iso.overrides = String(Variant(c.first->get_overrides()));
+			iso.options = key;
+			iso.error = c.second;
+			isolated[ObjectID(c.first->get_instance_id())] = iso;
+			errors += vformat("Instance '%s' doesn't compile with the world's options and is left out: %s\n", c.first->get_name(), c.second);
+			if (c.second.contains("flex elasticity") && c.second.contains("integrator")) {
+				errors += "Hint: set MujocoWorld.integrator (or physics/mujoco/integrator) to Euler; the integrator applies to the whole World3D.\n";
+			}
+		}
+		mark_dirty("instances left out after a failed compile");
+	}
 	if (!m) {
 		for (InstanceBinding &b : bindings) {
 			if (b.own_ref) {

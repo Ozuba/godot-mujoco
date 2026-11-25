@@ -687,3 +687,13 @@ capped at ~0.68 (rebound 0.46), with a warning.
 - Measured (`tests/restitution`, drop from 1 m, rebound/drop for bounce 0.3/0.5/0.65/0.9): MuJoCo ball on a Godot
   floor 0.08/0.23/0.38/0.44, Godot ball on a MuJoCo slab (coupled) 0.08/0.22/0.41/0.43, Godot alone
   0.09/0.25/0.43/0.82.
+
+### D57. Failing instances are left out
+All instances compile as one MuJoCo model, so one that MuJoCo rejects (the flex elasticity / implicit integrator
+case of D50) used to take the whole `World3D` down. Now, when the combined compile fails, the compile worker
+compiles each instance's spec on its own with the world's options; those that fail by themselves are left out
+(their error is reported with the instance name, plus the integrator hint when it applies) and the rest is compiled
+again right away. An instance stays out until its model, its overrides or the world's options change. If every
+instance compiles on its own (a conflict between them), the whole compile fails as before. `tests/isolation`: a
+Panda keeps running next to a soft body left out under the implicit integrator; switching the world to Euler brings
+the soft body back.
