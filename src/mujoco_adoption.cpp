@@ -943,9 +943,9 @@ void MujocoWorldState::_add_coupling_slots(mjSpec *p_spec, const std::vector<Str
 			names.push_back(name);
 		}
 	}
-	// A coupled body touches only MuJoCo's own bodies and static geoms in MuJoCo: Godot already
-	// resolves its contacts with shared static geometry (body "__static"), other mirrors, other coupled
-	// bodies and adopted bodies (frozen in Godot).
+	// In MuJoCo a coupled body touches MuJoCo's bodies and static geoms, and shared Godot static
+	// geometry (whose impulse is kept out of what goes back to Godot, D61); not other mirrors, other
+	// coupled bodies or adopted bodies, whose contacts Godot resolves (adopted ones are frozen there).
 	std::vector<String> others = p_mirror_bodies;
 	for (const String &prefix : { String("__pool/mirror/"), String("__pool/adopt/"), String("__adopt/exact/") }) {
 		for (mjsElement *e = mjs_firstElement(p_spec, mjOBJ_BODY); e; e = mjs_nextElement(p_spec, e)) {
@@ -960,11 +960,7 @@ void MujocoWorldState::_add_coupling_slots(mjSpec *p_spec, const std::vector<Str
 		mjs_setString(x->bodyname1, a.utf8().get_data());
 		mjs_setString(x->bodyname2, b.utf8().get_data());
 	};
-	bool have_statics = mjs_findBody(p_spec, "__static") != nullptr;
 	for (size_t i = 0; i < names.size(); i++) {
-		if (have_statics) {
-			exclude(names[i], "__static"); // shared Godot statics; MuJoCo's own static geoms do collide
-		}
 		for (size_t j = i + 1; j < names.size(); j++) {
 			exclude(names[i], names[j]);
 		}
@@ -976,6 +972,7 @@ void MujocoWorldState::_add_coupling_slots(mjSpec *p_spec, const std::vector<Str
 
 void MujocoWorldState::_bind_coupling_slots() {
 	coupled.clear();
+	static_body = mj_name2id(m, mjOBJ_BODY, "__static");
 	int index = 0;
 	Array types = settings.coupling_pool.keys();
 	for (int t = 0; t < types.size(); t++) {
@@ -1188,6 +1185,45 @@ void MujocoWorldState::_uncouple_all() {
 	}
 }
 
+// After each substep (contacts and forces of that step): the impulse shared static geometry gave
+// each coupled spare, and its moment about the origin.
+void MujocoWorldState::_accumulate_static_impulses(mjData *p_data) {
+	if (coupled.empty()) {
+		return;
+	}
+	double dt = m->opt.timestep;
+	for (int64_t i = 0; i < p_data->ncon; i++) {
+		const mjContact &con = p_data->contact[i];
+		if (con.geom[0] < 0 || con.geom[1] < 0) {
+			continue;
+		}
+		int b0 = m->geom_bodyid[con.geom[0]], b1 = m->geom_bodyid[con.geom[1]];
+		for (Coupled &c : coupled) {
+			int sb = couple_slots[c.slot].body;
+			if (sb != b0 && sb != b1) {
+				continue;
+			}
+			int other = sb == b0 ? b1 : b0;
+			if (other != static_body || static_body < 0) {
+				c.touched = true; // a MuJoCo body or static geom: there's something to send back
+				break;
+			}
+			int spare = sb;
+			mjtNum f[6], fw[3], imp[3], mom[3];
+			mj_contactForce(m, p_data, (int)i, f);
+			mju_mulMatTVec3(fw, con.frame, f); // on geom[1], world frame
+			double sign = (b1 == spare) ? 1.0 : -1.0;
+			for (int k = 0; k < 3; k++) {
+				imp[k] = sign * fw[k] * dt;
+			}
+			mju_cross(mom, con.pos, imp);
+			mju_addTo3(c.Js, imp);
+			mju_addTo3(c.Ls, mom);
+			break;
+		}
+	}
+}
+
 // Before a step: couple Godot rigid bodies that came near MuJoCo bodies, and start every coupled
 // spare from its Godot body's current state.
 void MujocoWorldState::_couple_begin(mjData *p_data) {
@@ -1233,6 +1269,9 @@ void MujocoWorldState::_couple_begin(mjData *p_data) {
 		mju_copy3(c.v0, vcom);
 		mju_copy3(c.c0, com);
 		mju_copy3(c.w0, w);
+		mju_zero3(c.Js);
+		mju_zero3(c.Ls);
+		c.touched = false;
 		momentum(c.mass, com, vcom, Iw, w, P, c.L0); // about the world origin
 		c.started = true;
 	}
@@ -1269,10 +1308,13 @@ void MujocoWorldState::_couple_end(mjData *p_data, int p_substeps) {
 			}
 			mju_cross(Lg, cm, G);
 			for (int k = 0; k < 3; k++) {
-				J[k] = c.mass * (vcom[k] - c.v0[k]) - G[k];
-				dL[k] = L1[k] - c.L0[k] - Lg[k];
+				J[k] = c.mass * (vcom[k] - c.v0[k]) - G[k] - c.Js[k];
+				dL[k] = L1[k] - c.L0[k] - Lg[k] - c.Ls[k];
 			}
-			if (mju_norm3(J) > 1e-12 || mju_norm3(dL) > 1e-12) {
+			// Only when the spare touched something MuJoCo resolves for it: a body merely resting on
+			// the floor near a robot is left entirely to Godot (moving it every tick would disturb
+			// Godot's contact with the floor; D61).
+			if (c.touched && (mju_norm3(J) > 1e-12 || mju_norm3(dL) > 1e-12)) {
 				PhysicsDirectBodyState3D *st = ps->body_get_direct_state(c.rid);
 				// Where the body will be when Godot applies the impulses: unthreaded, placed so that
 				// Godot's step ends where MuJoCo's spare did (the contact's compression, its stored

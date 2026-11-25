@@ -153,6 +153,7 @@ void MujocoWorldState::_threaded_tick(double p_delta) {
 		for (int i = 0; i < n; i++) {
 			_place_mirrors(d_back, i * dt);
 			mj_step(m, d_back);
+			_accumulate_static_impulses(d_back);
 		}
 		_place_mirrors(d_back, n * dt);
 		g_stepping = nullptr;

@@ -1828,6 +1828,7 @@ void MujocoWorldState::_advance(int p_substeps) {
 	for (int i = 0; i < p_substeps; i++) {
 		_place_mirrors(d, i * m->opt.timestep);
 		mj_step(m, d);
+		_accumulate_static_impulses(d);
 	}
 	_place_mirrors(d, p_substeps * m->opt.timestep);
 	g_stepping = prev;

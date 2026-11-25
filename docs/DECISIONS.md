@@ -730,3 +730,23 @@ body 1's frame, and the anchor must be at body 1's origin (expressed in body 2's
 anchored at body 2's origin (MuJoCo's default), a weld to a distant body, such as the world, sags along the lever and
 lets the body fall. `tests/dynamics`: an MJCF weld holds a crate to 0.4 mm and releases it; a world weld between the
 Panda's hand and a separate box carries the box through a swing to 0.5 mm.
+
+### D61. Coupled bodies pushed through the floor
+Reported: some balls spawned in the demo fell through the floor. `tests/floor_escape` reproduces the demo (a 14 × 0.2 ×
+8 floor, a Panda, a Go2, balls thrown at 9 m/s or lobbed at the Go2). Three causes:
+- **The demo ran Godot's old physics engine.** Godot 4.6+ makes Jolt the default by writing
+  `3d/physics_engine="Jolt Physics"` into new projects; a `project.godot` without the line (the demo and test projects
+  were written by hand) gets `DEFAULT`, which measured identical to `GodotPhysics3D` (59 and 57 of 149 balls through
+  a 0.2 m floor with no robots, the same counts) while Jolt lost none. The demo now sets
+  Jolt, and its thrown balls use continuous collision detection.
+- **A coupled spare didn't see the floor.** Shared static geometry was excluded from coupling spares, so a foot or link
+  pressing a ball against the floor pushed it freely in MuJoCo, sent a large impulse back, and the contact placement
+  (D56) put the ball inside the floor. Spares now collide with shared statics in MuJoCo, so the sandwich resolves and
+  the robot feels the floor's resistance; the impulse the statics give the spare is accumulated after every substep
+  (when MuJoCo's contacts and forces belong to the same step) and taken out of what goes back to Godot, which resolves
+  the body against its floor itself.
+- **Resting coupled bodies were moved every tick.** With the floor in MuJoCo, a resting spare's net impulse is
+  numerical noise, which passed the threshold, so the placement step moved the body every tick and Godot lost its floor
+  contact. Impulses and placement now happen only when the spare touched a MuJoCo body or MuJoCo static geom.
+Measured with Jolt: no ball through the floor in 12 runs of 149 (both throwing styles, several seeds, 0.2 m floor
+without CCD).

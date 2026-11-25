@@ -281,6 +281,12 @@ public:
 		mjtNum L0[3] = { 0, 0, 0 }; // angular momentum about the world origin then
 		mjtNum c0[3] = { 0, 0, 0 }; // center of mass then
 		mjtNum w0[3] = { 0, 0, 0 }; // angular velocity then
+		// Impulse from shared static geometry over the step, and its moment about the origin: MuJoCo
+		// resolves the spare against the floor (so a robot can't push it through), but that part isn't
+		// sent to Godot, which resolves the body against the floor itself (DECISIONS.md D61).
+		mjtNum Js[3] = { 0, 0, 0 };
+		mjtNum Ls[3] = { 0, 0, 0 };
+		bool touched = false; // touched a MuJoCo body (not shared static geometry) during the step
 		double gravity_scale = 1.0;
 		bool started = false; // a step has run from v0 / L0
 		int far_ticks = 0;
@@ -462,6 +468,8 @@ private:
 	void _bind_coupling_slots();
 	void _couple_begin(mjData *p_data);
 	void _couple_end(mjData *p_data, int p_substeps);
+	void _accumulate_static_impulses(mjData *p_data); // after each substep
+	int static_body = -1; // the "__static" body (shared Godot static geometry), or -1
 	bool _couple(size_t p_mirror);
 	void _uncouple(size_t p_index);
 	void _uncouple_all();

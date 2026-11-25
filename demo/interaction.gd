@@ -116,6 +116,7 @@ func _spawn_ball(pos: Vector3, vel: Vector3, color: Color, radius := 0.07, mass 
 	b.add_child(mi)
 	b.physics_material_override = PhysicsMaterial.new()
 	b.physics_material_override.bounce = 0.4
+	b.continuous_cd = true # thrown at 9 m/s: 15 cm per tick, close to the floor's thickness
 	b.position = pos
 	b.linear_velocity = vel
 	add_child(b)
