@@ -56,7 +56,7 @@ func _physics_process(delta: float) -> void:
 			rec = world.get_stats()["recompiles"]
 			box_start = inst.body("box").global_transform.origin
 			# Spawned at runtime: an AnimatableBody3D door (box spare) sliding into the MuJoCo box, plus
-			# a sphere, a capsule, a cylinder and a convex shape (as its bounding box).
+			# a sphere, a capsule and a cylinder. (A convex shape comes last: it schedules a recompile, D64.)
 			door = AnimatableBody3D.new()
 			var dcs := CollisionShape3D.new()
 			var ds := BoxShape3D.new()
@@ -68,14 +68,11 @@ func _physics_process(delta: float) -> void:
 			_rigid(SphereShape3D.new(), Vector3(3, 1, 0))
 			_rigid(CapsuleShape3D.new(), Vector3(4, 1, 0))
 			_rigid(CylinderShape3D.new(), Vector3(5, 1, 0))
-			var cv := ConvexPolygonShape3D.new()
-			cv.points = PackedVector3Array([Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1)])
-			_rigid(cv, Vector3(6, 1, 0))
 		7:
 			var s := world.get_stats()
 			check("spawn_no_recompile", int(s["recompiles"]) == rec, int(s["recompiles"]) - rec)
-			check("spawned_mirrors", int(s["mirrors"]) == 5, s["mirrors"])
-			check("pool_assignments", int(s["mirror_pool_assignments"]) == 5, s["mirror_pool_assignments"])
+			check("spawned_mirrors", int(s["mirrors"]) == 4, s["mirrors"])
+			check("pool_assignments", int(s["mirror_pool_assignments"]) == 4, s["mirror_pool_assignments"])
 		200:
 			var pushed: float = inst.body("box").global_transform.origin.x - box_start.x
 			check("spawned_door_pushes", pushed > 0.5, pushed)
@@ -86,7 +83,7 @@ func _physics_process(delta: float) -> void:
 			r["_free_before"] = free_before
 		202:
 			var s := world.get_stats()
-			check("freed_returned_to_pool", int(s["mirror_pool_free"]) == int(r["_free_before"]) + 4, [r["_free_before"], s["mirror_pool_free"]])
+			check("freed_returned_to_pool", int(s["mirror_pool_free"]) == int(r["_free_before"]) + 3, [r["_free_before"], s["mirror_pool_free"]])
 			check("free_no_recompile", int(s["recompiles"]) == rec, int(s["recompiles"]) - rec)
 			r.erase("_free_before")
 			# Exhaust the box spares (4, one used by the door): 5 more boxes.
@@ -96,4 +93,19 @@ func _physics_process(delta: float) -> void:
 			var s := world.get_stats()
 			check("exhausted_pool_recompiles_once", int(s["recompiles"]) == rec + 1, int(s["recompiles"]) - rec)
 			check("all_mirrored_after_recompile", int(s["mirrors"]) == 6, s["mirrors"]) # door + 5 boxes
-			finish(ok, r)
+			# A convex shape: its bounding box from the pool at once, its exact shape after one background recompile.
+			var cv := ConvexPolygonShape3D.new()
+			cv.points = PackedVector3Array([Vector3(0, 0, 0), Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1)])
+			_rigid(cv, Vector3(6, 1, 0))
+		232:
+			var s := world.get_stats()
+			check("convex_mirrored_from_pool", int(s["mirrors"]) == 7, s["mirrors"])
+		_:
+			if tick > 232 and not r.has("convex_exact_recompile"):
+				var s := world.get_stats()
+				if int(s["recompiles"]) == rec + 2 and not s["compiling"]:
+					check("convex_exact_recompile", int(s["mirrors"]) == 7, int(s["recompiles"]) - rec)
+					finish(ok, r)
+				elif tick > 1500:
+					check("convex_exact_recompile", false, int(s["recompiles"]) - rec)
+					finish(ok, r)

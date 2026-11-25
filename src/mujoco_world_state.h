@@ -192,12 +192,15 @@ public:
 
 	// Reaction coupling (DECISIONS.md D53): free spares for Godot rigid bodies near MuJoCo bodies.
 	struct CoupleSlot {
-		int type = -1; // mjtGeom
+		int type = -1; // mjtGeom for pool spares, -1 for exact slots
+		String exact_key; // exact slots: the shapes they were built for (D64)
 		int body = -1;
 		int qpos = -1;
 		int dof = -1;
-		int geom = -1;
+		int geom = -1; // the first geom
+		int geom_count = 0;
 		bool used = false;
+		std::vector<Frame> geom_local; // exact slots: the geoms' compiled poses on the Godot body
 	};
 
 	// Background recompiles (SPEC §6.5): prepared on the main thread, compiled on a worker,
@@ -240,6 +243,18 @@ public:
 		int slots = 0; // how many bodies with these shapes need a slot at once
 	};
 	HashMap<String, ExactShapes> exact_registry; // survives recompiles
+	// What the stepping code accumulates per coupled spare (static impulses, D61). Its own list, built
+	// before a step and folded into `coupled` after it: with threaded stepping the worker reads it while
+	// the main thread may couple or uncouple bodies (a freed body uncouples at once).
+	struct StaticAccumulator {
+		ObjectID node;
+		int body = -1;
+		mjtNum Js[3] = { 0, 0, 0 };
+		mjtNum Ls[3] = { 0, 0, 0 };
+		bool touched = false;
+	};
+	std::vector<StaticAccumulator> static_acc;
+	HashMap<String, ExactShapes> couple_exact_registry; // coupling's exact slots (D64), likewise
 	struct Adopted {
 		ObjectID node;
 		RID rid;
@@ -469,6 +484,7 @@ private:
 	void _couple_begin(mjData *p_data);
 	void _couple_end(mjData *p_data, int p_substeps);
 	void _accumulate_static_impulses(mjData *p_data); // after each substep
+	void _fold_static_impulses(); // after the step, into `coupled`
 	int static_body = -1; // the "__static" body (shared Godot static geometry), or -1
 	bool _couple(size_t p_mirror);
 	void _uncouple(size_t p_index);

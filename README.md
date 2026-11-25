@@ -168,7 +168,9 @@ rod.size = PackedFloat64Array([0.02, 0, 0])   # packed arrays keep double precis
 - **Editable visuals:** in the Import dock, "Import As: MuJoCo Model as Scene" turns a model file into a scene
   (a `MujocoModel3D` root with one `MujocoAttachment3D` per body holding real `MeshInstance3D` nodes), edited like an
   inherited glTF scene.
-- **Concave collision meshes:** MuJoCo collides with a mesh's convex hull. The import option
+- **Concave collision meshes:** Godot trimeshes (`ConcavePolygonShape3D`) on static and kinematic bodies are represented
+  exactly, as convex prisms behind their faces (flat neighbours merged); a very detailed trimesh can become thousands
+  of MuJoCo pieces, which costs step time (warned). In MuJoCo models, a collision mesh is its convex hull. The import option
   `concave_collision = Decompose` splits concave collision meshes into convex pieces; for Godot scenes (glTF, ...) the
   advanced option `mujoco/decompose_concave_collision` does the same, and Project → Tools → "MuJoCo: Decompose
   Concave Collision Shapes" does it to selected nodes (undoable).

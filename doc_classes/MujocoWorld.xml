@@ -190,7 +190,7 @@
 			If above zero, only static shapes within this distance of a MuJoCo model are shared, for large levels. [code]0[/code] shares every static shape on [member share_layers].
 		</member>
 		<member name="share_static_geometry" type="bool" setter="set_share_static_geometry" getter="get_share_static_geometry" default="true">
-			If [code]true[/code], [StaticBody3D] collision shapes become MuJoCo static geoms, so robots stand on Godot floors. Concave trimesh shapes can't be represented; split them with [MujocoConvexDecomposition].
+			If [code]true[/code], [StaticBody3D] collision shapes become MuJoCo static geoms, so robots stand on Godot floors. Triangle meshes ([ConcavePolygonShape3D]) become convex prisms behind their faces, with flat neighbouring triangles merged, so the surface is exact.
 		</member>
 		<member name="solver" type="int" setter="set_solver" getter="get_solver" default="2">
 			MuJoCo's constraint solver.

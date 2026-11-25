@@ -4,7 +4,7 @@
 		Splits concave collision meshes into convex pieces for MuJoCo.
 	</brief_description>
 	<description>
-		MuJoCo collides meshes as their convex hull, so a [ConcavePolygonShape3D] (a trimesh, such as level geometry) can't be represented and is skipped. These helpers replace it with several [ConvexPolygonShape3D]s using Godot's V-HACD; the same pieces serve Godot physics and MuJoCo.
+		Replaces a [ConcavePolygonShape3D] (a trimesh) with several [ConvexPolygonShape3D]s using Godot's V-HACD; the same pieces serve Godot physics and MuJoCo. Optional: the world already represents trimeshes exactly, as convex prisms behind their faces. Decomposing helps when a detailed trimesh would become thousands of MuJoCo pieces (a warning says so), or for dynamic bodies, which Godot's physics doesn't allow to use trimeshes.
 		The editor's MuJoCo menu (Project → Tools) runs [method decompose_tree] on the selected nodes as one undoable action, and Godot's 3D scene importer has the option [code]mujoco/decompose_concave_collision[/code]. Decompose in the editor so nothing is computed at runtime. Thin geometry may come out slightly thicker.
 	</description>
 	<tutorials>

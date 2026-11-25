@@ -2193,7 +2193,7 @@ Error MujocoWorldState::save_mjcf(const String &p_path) {
 	ERR_FAIL_NULL_V_MSG(copy, ERR_CANT_CREATE, "save_mjcf: could not copy the world spec.");
 	auto internal = [](const char *p_name) {
 		String n = String::utf8(p_name ? p_name : "");
-		return n.begins_with("__pool/") || n.begins_with("__adopt/");
+		return n.begins_with("__pool/") || n.begins_with("__adopt/") || n.begins_with("__couple/");
 	};
 	std::vector<mjsElement *> doomed;
 	for (mjsElement *e = mjs_firstElement(copy, mjOBJ_EXCLUDE); e; e = mjs_nextElement(copy, e)) {

@@ -791,3 +791,30 @@ Making the integration feel like Godot rather than MuJoCo behind a node:
 `tests/scene_nodes` (threaded too): dropdowns list the Panda's bodies and keyframes; a `MujocoWeld3D` holds a box
 0.6 m from the hand, rotated relative to it, while the arm swings 0.8 rad (1.1 mm) and through a background recompile;
 an attachment on `link6` reports a dropped box arriving and leaving; deactivating lets the box fall.
+
+### D64. Shapes MuJoCo couldn't represent exactly
+- **Triangle meshes become convex prisms.** A `ConcavePolygonShape3D` on a static (or mirrored kinematic) body was
+  skipped with a warning, so robots fell through imported level geometry. MuJoCo collides any mesh as its convex
+  hull, and Godot's V-HACD runs only through scene nodes on the main thread, takes seconds on a level mesh and bloats
+  thin geometry. Instead, triangles are grouped by plane (normal and offset to 1e-4), neighbouring coplanar polygons
+  are merged while their union stays convex (the union's hull adds no area), and each polygon is extruded 10 cm
+  behind its face into a prism mesh geom. The surface is exact. Measured in MuJoCo: 7200 unmerged prisms compile in
+  0.08 s but cost 86 µs per step (MuJoCo updates every geom every step), hence the merge: a 1800-triangle floor
+  becomes 7 pieces, a trimesh box 6. Godot winds front faces clockwise, so the normal is (p2-p0)x(p1-p0); the first
+  attempt used the other order and every surface came out 10 cm high. Results are cached per face data and basis.
+  More than 4000 pieces from one shape gives a warning (step cost); `share_radius` or decomposition are the remedies.
+- **Runtime-spawned mirrors get exact shapes.** A body mirrored from the pool keeps the pool's primitive or bounding
+  box (or nothing, for trimeshes) only until a background recompile compiles its exact shapes, scheduled as soon as
+  the pool approximates. Bodies with primitive shapes still never recompile.
+- **Coupled bodies get exact shapes.** Reaction coupling (D53) gave every dynamic body near a robot one fitted
+  primitive. A body whose shapes aren't a single primitive now gets an exact coupling slot, like `"exact"`
+  adoption: a free spare with its real shapes, compiled once per set of shapes (one background recompile; the fitted
+  primitive stands in until then), reused by every body with the same shapes.
+- **Race in threaded coupling fixed.** The stepping worker read `coupled` (to accumulate static impulses, D61) while
+  the main thread could uncouple a body, as happens immediately when a coupled body is freed; at quit this crashed
+  in 5 of 6 threaded runs of the new test. The worker now accumulates into its own list, built before the step and
+  folded into `coupled` after it on the main thread: 0 crashes in 8 runs.
+`tests/shapes` (threaded too): MuJoCo boxes rest on a trimesh floor, a trimesh step and a runtime-spawned trimesh
+platform within 0.3 mm of the true height; MuJoCo balls dropped on the thin end of a convex wedge (a runtime-spawned
+`AnimatableBody3D`, and a coupled `RigidBody3D`) roll down the slope to the floor, which a bounding box or fitted box
+would have held up.

@@ -196,7 +196,7 @@ void MujocoWorldState::_process_pending_mirrors() {
 }
 
 // One pool spare per shape: primitives map exactly, other convex shapes become their oriented
-// bounding box (SPEC §7.3).
+// bounding box (SPEC §7.3) until a background recompile compiles the body's exact shapes (D64).
 bool MujocoWorldState::_assign_pool_mirror(CollisionObject3D *co) {
 	Transform3D body_inv = co->get_global_transform().orthonormalized().affine_inverse();
 	double friction = 1.0;
@@ -211,6 +211,7 @@ bool MujocoWorldState::_assign_pool_mirror(CollisionObject3D *co) {
 	mi.layer = co->get_collision_layer();
 	mi.mask = co->get_collision_mask();
 	const Basis z_to_y = Basis(Vector3(1, 0, 0), -Math::PI / 2.0);
+	bool approximate = false; // a shape the pool can't represent exactly
 	auto take = [&](int type) -> int {
 		for (size_t i = 0; i < mirror_slots.size(); i++) {
 			if (!mirror_slots[i].used && mirror_slots[i].type == type && mirror_slots[i].mocap >= 0) {
@@ -269,8 +270,10 @@ bool MujocoWorldState::_assign_pool_mirror(CollisionObject3D *co) {
 					pts.push_back(Vector3(k & 1 ? h.x : -h.x, k & 2 ? h.y : -h.y, k & 4 ? h.z : -h.z));
 				}
 			} else {
-				continue; // spheres etc. with non-uniform scale, concave shapes: not mirrored
+				approximate = true;
+				continue; // spheres etc. with non-uniform scale, concave shapes: not mirrored until the recompile
 			}
+			approximate = true;
 			AABB box_bounds;
 			for (int k = 0; k < pts.size(); k++) {
 				Vector3 p = Basis().scaled(s).xform(pts[k]);
@@ -305,8 +308,13 @@ bool MujocoWorldState::_assign_pool_mirror(CollisionObject3D *co) {
 		mi.parts.push_back(part);
 		mi.geoms.push_back(ps.geom);
 	}
+	if (approximate) {
+		// The next compile (in the background) mirrors the body with its exact shapes, convex meshes and
+		// triangle meshes included, the way bodies present at compile time are.
+		mark_dirty("exact shapes for a mirrored body");
+	}
 	if (mi.parts.empty()) {
-		return true; // nothing representable; not an error
+		return true; // nothing representable from the pool
 	}
 	mirrors.push_back(mi);
 	pool_assignments++;

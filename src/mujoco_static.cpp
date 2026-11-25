@@ -2,6 +2,7 @@
 #include "mujoco_overrides.h"
 
 #include "mj_util.h"
+#include "mujoco_trimesh.h"
 
 #include <algorithm>
 
@@ -22,6 +23,11 @@
 #include <godot_cpp/classes/world_boundary_shape3d.hpp>
 
 namespace godot_mujoco {
+
+// Trimesh prisms reach this far behind their faces: deeper than any contact penetration, thin enough not to
+// poke out of walls (D64).
+static constexpr double TRIMESH_THICKNESS = 0.1;
+static constexpr size_t TRIMESH_MANY_PIECES = 4000;
 
 enum class GodotRole {
 	NONE,
@@ -231,9 +237,32 @@ static void add_shape(ShapeContext &ctx, const Ref<Shape3D> &shape, const Transf
 		g->size[0] = g->size[1] = 0; // infinite
 		g->size[2] = 1;
 		set_pose(g, t.xform(pl.normal * pl.d), basis_with_z(n));
-	} else if (Object::cast_to<ConcavePolygonShape3D>(shape.ptr())) {
-		r.warnings.push_back("concave shape " + where + " can't be represented in MuJoCo; split it into convex pieces "
-															  "with MujocoConvexDecomposition or the editor's MuJoCo menu (SPEC section 9.2)");
+	} else if (ConcavePolygonShape3D *cc = Object::cast_to<ConcavePolygonShape3D>(shape.ptr())) {
+		// A triangle mesh: convex prisms behind its faces, coplanar neighbours merged (D64).
+		std::shared_ptr<const TrimeshPieces> tp = trimesh_pieces(cc, t.basis, TRIMESH_THICKNESS);
+		for (size_t k = 0; k < tp->pieces.size(); k++) {
+			mjsMesh *m = mjs_addMesh(ctx.spec, nullptr);
+			String mesh_name = vformat("%s/mesh%d", name, (int64_t)k);
+			mjs_setName(m->element, mesh_name.utf8().get_data());
+			mjs_setFloat(m->uservert, tp->pieces[k].data(), (int)tp->pieces[k].size());
+			mjsGeom *g = mjs_addGeom(ctx.body, nullptr);
+			String geom_name = vformat("%s/%d", name, (int64_t)k);
+			mjs_setName(g->element, geom_name.utf8().get_data());
+			g->contype = (int)ctx.layer;
+			g->conaffinity = (int)ctx.mask;
+			g->friction[0] = ctx.friction;
+			set_spec_geom_bounce(g, ctx.bounce);
+			g->group = 5;
+			g->type = mjGEOM_MESH;
+			mjs_setString(g->meshname, mesh_name.utf8().get_data());
+			set_pose(g, t.origin, Basis());
+			r.geoms.push_back({ geom_name, ctx.owner });
+		}
+		if (tp->pieces.size() > TRIMESH_MANY_PIECES) {
+			r.warnings.push_back(vformat("concave shape %s became %d MuJoCo pieces (from %d triangles), which costs simulation time "
+										 "every step; consider share_radius, a simpler collision mesh, or convex decomposition",
+					where, (int64_t)tp->pieces.size(), (int64_t)tp->triangles));
+		}
 	} else {
 		r.warnings.push_back(String(shape->get_class()) + " " + where + " has no MuJoCo equivalent; skipped");
 	}

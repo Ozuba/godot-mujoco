@@ -1,5 +1,5 @@
 # M3 shape mapping and change tracking (SPEC §6.4): every shared shape type, height maps, world
-# boundaries, non-uniform scale, concave warnings, and recompiles when shared bodies change.
+# boundaries, non-uniform scale, concave (trimesh) shapes, and recompiles when shared bodies change.
 extends TestCase
 
 # Model coordinates are Z-up: model y = 3 is Godot x = -3.
@@ -73,8 +73,8 @@ func _physics_process(_d: float) -> void:
 	tick += 1
 	if tick == 120:
 		var s := world.get_stats()
-		# Terrain, Ground, Log, Post, Rock, Crate (as mesh); Concave is skipped with a warning.
-		check("shared_geoms", int(s["shared_static_geoms"]) == 6, s["shared_static_geoms"])
+		# Terrain, Ground, Log, Post, Rock, Crate (as mesh), Concave (one triangle: one prism, D64).
+		check("shared_geoms", int(s["shared_static_geoms"]) == 7, s["shared_static_geoms"])
 		check("shared_bodies", int(s["shared_static_bodies"]) == 7, s["shared_static_bodies"])
 		var on_h: float = inst.body("on_hfield").global_transform.origin.y
 		check("rests_on_heightmap_peak", absf(on_h - 0.3) < 0.01, on_h)
@@ -92,7 +92,7 @@ func _physics_process(_d: float) -> void:
 		_static("Added", BoxShape3D.new(), Transform3D(Basis(), Vector3(14, 0, 0)))
 	if tick == 160:
 		check("add_recompiles", int(world.get_stats()["recompiles"]) == rec + 1, int(world.get_stats()["recompiles"]) - rec)
-		check("added_shared", int(world.get_stats()["shared_static_geoms"]) == 7, world.get_stats()["shared_static_geoms"])
+		check("added_shared", int(world.get_stats()["shared_static_geoms"]) == 8, world.get_stats()["shared_static_geoms"])
 		rec = world.get_stats()["recompiles"]
 	if tick == 175:
 		check("no_recompile_when_still", int(world.get_stats()["recompiles"]) == rec)

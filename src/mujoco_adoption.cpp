@@ -175,6 +175,7 @@ int MujocoWorldState::_adopted_index(ObjectID p_node) const {
 // otherwise whichever of box, sphere, capsule and cylinder, fitted to the shapes' bounds in the body
 // frame, has the volume closest to the shapes' own volume (SPEC §7.5 "approximate").
 struct PrimitiveFit {
+	bool exact = false; // a single primitive, represented exactly
 	int type = mjGEOM_BOX;
 	mjtNum size[3] = { 0.05, 0.05, 0.05 };
 	Transform3D local;
@@ -196,12 +197,14 @@ static PrimitiveFit fit_primitive(const std::vector<ShapeDesc> &p_shapes) {
 				f.size[1] = h.y;
 				f.size[2] = h.z;
 				f.local = local;
+				f.exact = true;
 				return f;
 			}
 			if (SphereShape3D *sp = Object::cast_to<SphereShape3D>(sd.shape.ptr())) {
 				f.type = mjGEOM_SPHERE;
 				f.size[0] = sp->get_radius() * s.x;
 				f.local = local;
+				f.exact = true;
 				return f;
 			}
 			if (CapsuleShape3D *c = Object::cast_to<CapsuleShape3D>(sd.shape.ptr())) {
@@ -209,6 +212,7 @@ static PrimitiveFit fit_primitive(const std::vector<ShapeDesc> &p_shapes) {
 				f.size[0] = c->get_radius() * s.x;
 				f.size[1] = MAX(0.0, c->get_height() * 0.5 - c->get_radius()) * s.x;
 				f.local = Transform3D(local.basis * z_to_y, local.origin);
+				f.exact = true;
 				return f;
 			}
 			if (CylinderShape3D *c = Object::cast_to<CylinderShape3D>(sd.shape.ptr())) {
@@ -216,6 +220,7 @@ static PrimitiveFit fit_primitive(const std::vector<ShapeDesc> &p_shapes) {
 				f.size[0] = c->get_radius() * s.x;
 				f.size[1] = c->get_height() * 0.5 * s.x;
 				f.local = Transform3D(local.basis * z_to_y, local.origin);
+				f.exact = true;
 				return f;
 			}
 		}
@@ -943,11 +948,32 @@ void MujocoWorldState::_add_coupling_slots(mjSpec *p_spec, const std::vector<Str
 			names.push_back(name);
 		}
 	}
+	// Exact slots: the real shapes of coupled bodies that a single primitive can't represent (D64).
+	int k = 0;
+	for (const KeyValue<String, ExactShapes> &kv : couple_exact_registry) {
+		for (int j = 0; j < kv.value.slots; j++, k++) {
+			String name = vformat("__couple/exact/%d", k);
+			mjsBody *b = mjs_addBody(world, nullptr);
+			mjs_setName(b->element, name.utf8().get_data());
+			mju_copy3(b->pos, COUPLE_PARK);
+			b->gravcomp = 1;
+			mjs_addFreeJoint(b);
+			PackedStringArray warnings;
+			add_godot_shapes(p_spec, b, kv.value.shapes, name, warnings);
+			for (const String &w : warnings) {
+				UtilityFunctions::push_warning("MuJoCo exact coupling: " + w);
+			}
+			CoupleSlot slot;
+			slot.exact_key = kv.key;
+			couple_slots.push_back(slot);
+			names.push_back(name);
+		}
+	}
 	// In MuJoCo a coupled body touches MuJoCo's bodies and static geoms, and shared Godot static
 	// geometry (whose impulse is kept out of what goes back to Godot, D61); not other mirrors, other
 	// coupled bodies or adopted bodies, whose contacts Godot resolves (adopted ones are frozen there).
 	std::vector<String> others = p_mirror_bodies;
-	for (const String &prefix : { String("__pool/mirror/"), String("__pool/adopt/"), String("__adopt/exact/") }) {
+	for (const String &prefix : { String("__pool/mirror/"), String("__pool/adopt/"), String("__adopt/exact/") }) { // __couple/exact/ are in names
 		for (mjsElement *e = mjs_firstElement(p_spec, mjOBJ_BODY); e; e = mjs_nextElement(p_spec, e)) {
 			String n = String::utf8(mjs_getString(mjs_getName(e)));
 			if (n.begins_with(prefix)) {
@@ -992,6 +1018,27 @@ void MujocoWorldState::_bind_coupling_slots() {
 			slot.qpos = m->jnt_qposadr[j];
 			slot.dof = m->jnt_dofadr[j];
 			slot.geom = m->body_geomadr[slot.body];
+			slot.geom_count = m->body_geomnum[slot.body];
+		}
+	}
+	for (int k = 0; index < (int)couple_slots.size(); index++, k++) {
+		CoupleSlot &slot = couple_slots[index];
+		slot.body = mj_name2id(m, mjOBJ_BODY, vformat("__couple/exact/%d", k).utf8().get_data());
+		slot.used = false;
+		slot.geom_local.clear();
+		if (slot.body < 0) {
+			continue;
+		}
+		int j = m->body_jntadr[slot.body];
+		slot.qpos = m->jnt_qposadr[j];
+		slot.dof = m->jnt_dofadr[j];
+		slot.geom = m->body_geomadr[slot.body];
+		slot.geom_count = m->body_geomnum[slot.body];
+		for (int g = slot.geom; g < slot.geom + slot.geom_count; g++) {
+			Frame f;
+			mju_copy3(f.pos, m->geom_pos + 3 * g);
+			mju_copy4(f.quat, m->geom_quat + 4 * g);
+			slot.geom_local.push_back(f);
 		}
 	}
 }
@@ -1066,10 +1113,33 @@ bool MujocoWorldState::_couple(size_t p_mirror) {
 	}
 	PrimitiveFit fit = fit_primitive(shapes);
 	int slot = -1;
-	for (size_t i = 0; i < couple_slots.size(); i++) {
+	if (!fit.exact) {
+		// Several shapes, convex or triangle meshes: a spare with the body's real shapes, compiled once per set
+		// of shapes in the background (D64). The fitted primitive stands in until then.
+		String key = shapes_key(shapes);
+		for (size_t i = 0; i < couple_slots.size() && slot < 0; i++) {
+			if (!couple_slots[i].used && couple_slots[i].exact_key == key && couple_slots[i].body >= 0) {
+				slot = (int)i;
+			}
+		}
+		if (slot < 0) {
+			ExactShapes &ex = couple_exact_registry[key];
+			if (ex.shapes.empty()) {
+				ex.shapes = shapes;
+			}
+			int compiled = 0;
+			for (const CoupleSlot &cs : couple_slots) {
+				compiled += cs.exact_key == key ? 1 : 0;
+			}
+			if (ex.slots <= compiled) {
+				ex.slots = compiled + 1;
+				mark_dirty(vformat("exact coupling slot for '%s'", rb->get_name()));
+			}
+		}
+	}
+	for (size_t i = 0; i < couple_slots.size() && slot < 0; i++) {
 		if (!couple_slots[i].used && couple_slots[i].type == fit.type && couple_slots[i].body >= 0) {
 			slot = (int)i;
-			break;
 		}
 	}
 	if (slot < 0) {
@@ -1085,19 +1155,27 @@ bool MujocoWorldState::_couple(size_t p_mirror) {
 	}
 	CoupleSlot &s = couple_slots[slot];
 	int b = s.body;
-	mju_copy3(m->geom_size + 3 * s.geom, fit.size);
-	place_slot_geom(m, s.geom, Frame::from_transform(fit.local), g.P);
-	update_geom_bounds(m, s.geom);
+	if (s.type >= 0) {
+		mju_copy3(m->geom_size + 3 * s.geom, fit.size);
+		place_slot_geom(m, s.geom, Frame::from_transform(fit.local), g.P);
+		update_geom_bounds(m, s.geom);
+	} else {
+		for (int k = 0; k < s.geom_count && k < (int)s.geom_local.size(); k++) {
+			place_slot_geom(m, s.geom + k, s.geom_local[k], g.P);
+		}
+	}
 	double friction = 1.0;
 	if (rb->get_physics_material_override().is_valid()) {
 		friction = rb->get_physics_material_override()->get_friction();
 	}
-	m->geom_contype[s.geom] = (int)mi.layer;
-	m->geom_conaffinity[s.geom] = (int)mi.mask;
-	m->geom_friction[3 * s.geom] = friction;
-	set_geom_bounce(m, s.geom, body_bounce(rb));
-	if (s.geom < (int)geom_static.size()) {
-		geom_static[s.geom] = mi.node; // contacts report the Godot body
+	for (int sg = s.geom; sg < s.geom + s.geom_count; sg++) {
+		m->geom_contype[sg] = (int)mi.layer;
+		m->geom_conaffinity[sg] = (int)mi.mask;
+		m->geom_friction[3 * sg] = friction;
+		set_geom_bounce(m, sg, body_bounce(rb));
+		if (sg < (int)geom_static.size()) {
+			geom_static[sg] = mi.node; // contacts report the Godot body
+		}
 	}
 	// The spare feels the body's gravity, so its contact dynamics are the body's; gravity's impulse is
 	// taken out of what goes back to Godot, which applies its own.
@@ -1157,11 +1235,13 @@ void MujocoWorldState::_uncouple(size_t p_index) {
 				mju_zero(dd->qvel + s.dof, 6);
 			}
 		}
-		m->geom_contype[s.geom] = 0;
-		m->geom_conaffinity[s.geom] = 0;
-		set_geom_bounce(m, s.geom, 0.0);
-		if (s.geom < (int)geom_static.size()) {
-			geom_static[s.geom] = ObjectID();
+		for (int sg = s.geom; sg < s.geom + s.geom_count; sg++) {
+			m->geom_contype[sg] = 0;
+			m->geom_conaffinity[sg] = 0;
+			set_geom_bounce(m, sg, 0.0);
+			if (sg < (int)geom_static.size()) {
+				geom_static[sg] = ObjectID();
+			}
 		}
 		refresh_body_collision(m, s.body);
 	}
@@ -1188,7 +1268,7 @@ void MujocoWorldState::_uncouple_all() {
 // After each substep (contacts and forces of that step): the impulse shared static geometry gave
 // each coupled spare, and its moment about the origin.
 void MujocoWorldState::_accumulate_static_impulses(mjData *p_data) {
-	if (coupled.empty()) {
+	if (static_acc.empty()) {
 		return;
 	}
 	double dt = m->opt.timestep;
@@ -1198,30 +1278,45 @@ void MujocoWorldState::_accumulate_static_impulses(mjData *p_data) {
 			continue;
 		}
 		int b0 = m->geom_bodyid[con.geom[0]], b1 = m->geom_bodyid[con.geom[1]];
-		for (Coupled &c : coupled) {
-			int sb = couple_slots[c.slot].body;
+		for (StaticAccumulator &a : static_acc) {
+			int sb = a.body;
 			if (sb != b0 && sb != b1) {
 				continue;
 			}
 			int other = sb == b0 ? b1 : b0;
 			if (other != static_body || static_body < 0) {
-				c.touched = true; // a MuJoCo body or static geom: there's something to send back
+				a.touched = true; // a MuJoCo body or static geom: there's something to send back
 				break;
 			}
-			int spare = sb;
 			mjtNum f[6], fw[3], imp[3], mom[3];
 			mj_contactForce(m, p_data, (int)i, f);
 			mju_mulMatTVec3(fw, con.frame, f); // on geom[1], world frame
-			double sign = (b1 == spare) ? 1.0 : -1.0;
+			double sign = (b1 == sb) ? 1.0 : -1.0;
 			for (int k = 0; k < 3; k++) {
 				imp[k] = sign * fw[k] * dt;
 			}
 			mju_cross(mom, con.pos, imp);
-			mju_addTo3(c.Js, imp);
-			mju_addTo3(c.Ls, mom);
+			mju_addTo3(a.Js, imp);
+			mju_addTo3(a.Ls, mom);
 			break;
 		}
 	}
+}
+
+// Folds the step's accumulated static impulses into the coupled bodies still there (main thread,
+// stepping finished).
+void MujocoWorldState::_fold_static_impulses() {
+	for (const StaticAccumulator &a : static_acc) {
+		for (Coupled &c : coupled) {
+			if (c.node == a.node && couple_slots[c.slot].body == a.body) {
+				mju_addTo3(c.Js, a.Js);
+				mju_addTo3(c.Ls, a.Ls);
+				c.touched = c.touched || a.touched;
+				break;
+			}
+		}
+	}
+	static_acc.clear();
 }
 
 // Before a step: couple Godot rigid bodies that came near MuJoCo bodies, and start every coupled
@@ -1275,12 +1370,20 @@ void MujocoWorldState::_couple_begin(mjData *p_data) {
 		momentum(c.mass, com, vcom, Iw, w, P, c.L0); // about the world origin
 		c.started = true;
 	}
+	static_acc.clear();
+	for (const Coupled &c : coupled) {
+		StaticAccumulator a;
+		a.node = c.node;
+		a.body = couple_slots[c.slot].body;
+		static_acc.push_back(a);
+	}
 }
 
 // After a step: the spares' momentum changes (contacts with MuJoCo bodies only) go back to their
 // Godot bodies as impulses, before Godot's physics step. Bodies that moved away are uncoupled.
 void MujocoWorldState::_couple_end(mjData *p_data, int p_substeps) {
 	last_coupling_impulse = Vector3();
+	_fold_static_impulses();
 	if (coupled.empty() || !m || !p_data) {
 		return;
 	}

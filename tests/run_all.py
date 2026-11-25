@@ -251,6 +251,11 @@ def main():
     add("Scene nodes: name dropdowns, weld node, attachment contacts", {"passed": all(x.get("passed") for x in sn)},
         "MujocoWeld3D holds a box 0.6 m from the hand while swinging (%.1f mm) and through a recompile (%.1f mm), releases; attachment contact signals; body/keyframe dropdowns (threaded too)" % (
             1000 * s0.get("weld_holds_while_swinging", 1), 1000 * s0.get("weld_survives_recompile", 1)) if "weld_survives_recompile" in s0 and not isinstance(s0.get("weld_survives_recompile"), bool) else "")
+    sh = [run_test("shapes", ["--threaded=" + t]) for t in ("0", "1")]
+    h0 = sh[0]
+    add("Trimeshes and convex shapes exact in MuJoCo", {"passed": all(x.get("passed") for x in sh)},
+        "boxes on a trimesh floor/step/platform at %.1f/%.1f/%.1f mm from the true height; %s static pieces for 1812 triangles; balls roll off a spawned and a coupled convex wedge (threaded too)" % (
+            1000 * abs(h0.get("box_on_trimesh_floor", 1) - 0.05), 1000 * abs(h0.get("box_on_trimesh_step", 1) - 0.25), 1000 * abs(h0.get("box_on_trimesh_platform", 1) - 0.70), h0.get("static_pieces")) if "box_on_trimesh_floor" in h0 else "")
     jolt3 = '3d/physics_engine="Jolt Physics"\n'
     fe = [run_test("floor_escape", ["--seed=" + sd, "--fast=" + f, "--floor=0.2", "--ccd=0"], override="[physics]\n" + jolt3) for sd in ("1", "2") for f in ("0", "1")]
     add("Balls around robots stay above the floor (Jolt)", {"passed": all(x.get("passed") for x in fe)},
@@ -295,8 +300,8 @@ def main():
         rb.get("compile_ms", 0), rb.get("worst_frame_during_recompile_ms", 0), rb.get("worst_steady_frame_ms", 0),
         rs.get("worst_frame_during_recompile_ms", 0), rb.get("worst_frame_spawning_10_ms", 0)) if "compile_ms" in rb else "")
     r = run_test("mirror_pool")
-    add("M5 mirror pool: spawn/free without recompile", r, "5 spawned mirrors from the pool, 0 recompiles; spawned door pushes box %.2f m; freed spares return; exhausted pool recompiles once" % (
-        r.get("spawned_door_pushes", 0)) if "spawned_door_pushes" in r else "")
+    add("M5 mirror pool: spawn/free without recompile", r, "%s spawned primitive mirrors from the pool, 0 recompiles; spawned door pushes box %.2f m; freed spares return; exhausted pool recompiles once; a convex body gets its exact shape with one more" % (
+        r.get("spawned_mirrors"), r.get("spawned_door_pushes", 0)) if "spawned_door_pushes" in r else "")
 
     # ---- M5 adoption ----------------------------------------------------------------------
     jolt = '3d/physics_engine="Jolt Physics"\n'
