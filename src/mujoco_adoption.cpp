@@ -27,6 +27,8 @@
 
 namespace godot_mujoco {
 
+extern thread_local mjData *g_step_data;
+
 static const mjtNum ADOPT_PARK[3] = { 0, -20000, 0 };
 
 static int adopt_type(const String &p_name) {
@@ -451,6 +453,20 @@ static void place_slot_geom(mjModel *m, int g, const Frame &p_on_body, const Fra
 }
 
 bool MujocoWorldState::adopt(Node *p_body, bool p_report_failure) {
+	// Threaded stepping: a call from a script writes the latest state and hands it to the worker;
+	// during tick preparation d already is the simulation data.
+	bool external = d_back && !in_threaded_prepare && !g_step_data;
+	if (external) {
+		begin_state_write();
+	}
+	bool ok = _adopt(p_body, p_report_failure);
+	if (external) {
+		forward();
+	}
+	return ok;
+}
+
+bool MujocoWorldState::_adopt(Node *p_body, bool p_report_failure) {
 	RigidBody3D *rb = Object::cast_to<RigidBody3D>(p_body);
 	ERR_FAIL_NULL_V_MSG(rb, false, "MuJoCo adoption: only RigidBody3D nodes can be adopted.");
 	if (!m || !d || !rb->is_inside_tree() || _adopted_index(ObjectID(rb->get_instance_id())) >= 0) {
@@ -655,8 +671,16 @@ void MujocoWorldState::_release_index(size_t p_index, bool p_emit) {
 
 void MujocoWorldState::release(Node *p_body) {
 	int i = p_body ? _adopted_index(ObjectID(p_body->get_instance_id())) : -1;
-	if (i >= 0) {
-		_release_index(i, true);
+	if (i < 0) {
+		return;
+	}
+	bool external = d_back && !in_threaded_prepare && !g_step_data;
+	if (external) {
+		begin_state_write(); // release from the latest state
+	}
+	_release_index(i, true);
+	if (external) {
+		forward();
 	}
 }
 
@@ -747,7 +771,7 @@ void MujocoWorldState::_adoption_pass() {
 	}
 	for (RigidBody3D *c : candidates) {
 		if (!c->is_freeze_enabled()) {
-			adopt(c, true);
+			_adopt(c, true); // called within the tick: d is the simulation data
 		}
 	}
 	// Release bodies that left every volume and stayed slow for release_ticks ticks.
@@ -1189,10 +1213,11 @@ void MujocoWorldState::_couple_begin(mjData *p_data) {
 		mjtNum *qpos = p_data->qpos + s.qpos;
 		mjtNum *qvel = p_data->qvel + s.dof;
 		write_slot_state(qpos, qvel, g);
-		mjtNum com[3], vcom[3], w[3], Iw[9];
+		mjtNum com[3], vcom[3], w[3], Iw[9], P[3];
 		slot_dynamics(m, p_data, qpos, qvel, s.body, com, vcom, w, Iw);
 		mju_copy3(c.v0, vcom);
-		mju_mulMatVec3(c.L0, Iw, w);
+		mju_copy3(c.c0, com);
+		momentum(c.mass, com, vcom, Iw, w, P, c.L0); // about the world origin
 		c.started = true;
 	}
 }
@@ -1216,12 +1241,23 @@ void MujocoWorldState::_couple_end(mjData *p_data) {
 		}
 		const CoupleSlot &s = couple_slots[c.slot];
 		if (c.started) {
-			mjtNum com[3], vcom[3], w[3], Iw[9], L1[3], J[3], dL[3];
+			// The spare's change of momentum over the step, linear and angular about the world origin.
+			// The Godot body receives the same: a central impulse J and a torque impulse T, with T
+			// accounting for where J is applied (the body's current center of mass), so the angular
+			// momentum both engines see is conserved exactly, threaded too.
+			mjtNum com[3], vcom[3], w[3], Iw[9], P1[3], L1[3], J[3], dL[3], capp[3], cxJ[3];
 			slot_dynamics(m, p_data, p_data->qpos + s.qpos, p_data->qvel + s.dof, s.body, com, vcom, w, Iw);
-			mju_mulMatVec3(L1, Iw, w);
+			momentum(c.mass, com, vcom, Iw, w, P1, L1);
 			for (int k = 0; k < 3; k++) {
 				J[k] = c.mass * (vcom[k] - c.v0[k]);
-				dL[k] = L1[k] - c.L0[k];
+			}
+			mju_copy3(capp, c.c0);
+			if (PhysicsDirectBodyState3D *st = ps->body_get_direct_state(c.rid)) {
+				vec_to_mj(st->get_transform().origin + st->get_center_of_mass(), capp);
+			}
+			mju_cross(cxJ, capp, J);
+			for (int k = 0; k < 3; k++) {
+				dL[k] = L1[k] - c.L0[k] - cxJ[k];
 			}
 			if (mju_norm3(J) > 0 || mju_norm3(dL) > 0) {
 				ps->body_apply_central_impulse(c.rid, vec_from_mj(J));

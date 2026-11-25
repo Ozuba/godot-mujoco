@@ -215,6 +215,11 @@ def main():
     emax = max((x.get("energy_ratio", 9) for x in rs), default=9)
     add("Reaction coupling conserves momentum", {"passed": ok}, "4 cases (mass ratios 1:2 threaded and not, 50:1, 1:100): momentum error <= %.1e, energy x%.2f at most; kinematic coupling at 1:100: momentum x%.0f, energy x%.0f" % (
         worst, emax, 1 + rk.get("momentum_rel_error", 0), rk.get("energy_ratio", 0)))
+    # Linear and angular momentum through coupling and adoption, threaded and not (behaviour, not fields).
+    ms = [run_test("momentum", ["--mode=" + mo, "--threaded=" + t]) for mo in ("couple", "adopt") for t in ("0", "1")]
+    add("Momentum through coupling and adoption", {"passed": all(x.get("passed") for x in ms)},
+        "spinning L-shaped Godot body hits a MuJoCo box off-centre: linear error <= %.1e, angular <= %.1e (couple, adopt; threaded and not)" % (
+            max(x.get("linear_rel_error", 1) for x in ms), max(x.get("angular_rel_error", 1) for x in ms)))
     r = run_test("perturb")
     add("Mouse drag (MujocoPerturber), monitors", r, "box held at the cursor by %.2f N (weight 9.81), arm link pulled with %.0f N, Godot box lifted to %.2f m; monitors %s" % (
         r.get("force_close_to_weight", 0), (r.get("arm_pulled") or [0, 0])[1], r.get("godot_box_lifted", 0), r.get("monitors_registered")) if "force_close_to_weight" in r else "")

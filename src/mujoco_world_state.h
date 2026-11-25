@@ -267,7 +267,8 @@ public:
 		double mass = 0;
 		double radius = 0;
 		mjtNum v0[3] = { 0, 0, 0 }; // center of mass velocity when the step started
-		mjtNum L0[3] = { 0, 0, 0 }; // angular momentum about the center of mass then
+		mjtNum L0[3] = { 0, 0, 0 }; // angular momentum about the world origin then
+		mjtNum c0[3] = { 0, 0, 0 }; // center of mass then
 		bool started = false; // a step has run from v0 / L0
 		int far_ticks = 0;
 		Frame P; // the spare's frame on the Godot body (center of mass, principal axes)
@@ -276,6 +277,7 @@ public:
 	std::vector<Coupled> coupled;
 	bool warned_couple_pool_empty = false;
 	int64_t couplings = 0;
+	bool in_threaded_prepare = false; // _threaded_tick: d is the simulation data (writes go to it)
 	Vector3 last_coupling_impulse; // sum of the impulses applied in the last tick (tests, debugging)
 	// Old models, data and specs from swaps, freed off the main thread by the next compile job.
 	std::vector<mjModel *> garbage_models;
@@ -349,6 +351,7 @@ public:
 	Dictionary get_stats() const;
 	Array get_contact_pairs() const;
 	bool adopt(Node *p_body, bool p_report_failure = true);
+	bool _adopt(Node *p_body, bool p_report_failure);
 	void release(Node *p_body);
 	Array get_adopted_bodies() const;
 	bool is_empty() const { return instances.is_empty() && world_node == nullptr; }

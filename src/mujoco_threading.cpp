@@ -104,6 +104,7 @@ void MujocoWorldState::_threaded_tick(double p_delta) {
 
 	// Prepare the next step on the simulation data.
 	std::swap(d, d_back);
+	in_threaded_prepare = true;
 	_couple_end(d); // the finished step's impulses, one tick late like everything threaded
 	_process_pending_mirrors();
 	_apply_moves(false);
@@ -116,6 +117,7 @@ void MujocoWorldState::_threaded_tick(double p_delta) {
 	_update_gravity();
 	_read_mirrors();
 	_couple_begin(d);
+	in_threaded_prepare = false;
 	std::swap(d, d_back);
 
 	// The main thread sees the latest results, and writes them back.

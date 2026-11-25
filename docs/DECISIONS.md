@@ -639,3 +639,20 @@ geom overrides could make MuJoCo miss contacts. It now transforms into the inert
 
 **Also:** `save_mjcf()` leaves out the integration's internal bodies (pools, slots) and their exclude pairs, so the
 file is the user's world. Mirror release and uncoupling wait for a threaded step in flight before writing `mjModel`.
+
+### D54. Behaviour checks of the handovers, and what they found
+`tests/momentum`: in zero gravity a spinning-free L-shaped Godot body (offset center of mass, non-diagonal inertia)
+hits a free MuJoCo box off-centre; total linear and angular momentum about the origin are computed from each
+engine's own velocities and inertia, coupled and adopted (released after the contact), threaded and not.
+- **Coupled angular impulse was off.** The torque impulse was the spare's change of angular momentum about its center
+  of mass, applied together with a central impulse at the Godot body's center of mass, which isn't where the spare's
+  contact impulses accumulated (it moves ~3 cm in a tick). It's now the spare's change of angular momentum about the
+  world origin minus `c × J`, with `c` the Godot body's center of mass when the impulse is applied (exact threaded
+  too, where that's a tick later). Angular error right after the contact: 2e-3 → 2.8e-4.
+- **Explicit `adopt()` / `release()` didn't work with threaded stepping.** They wrote the spare's state into the main
+  thread's copy, which the next tick overwrote: the spare stayed parked and the Godot body was driven to the park
+  position. Called from scripts they now use the state-write protocol (sync, write, hand to the worker); the
+  adoption pass (inside tick preparation) writes the simulation data directly.
+- Measured: linear ≤ 6.1e-8, angular ≤ 7.1e-4 (adopt 4.7e-5). The remaining angular error with coupling is Godot's:
+  its integrator has no gyroscopic term, so a tumbling asymmetric body doesn't conserve angular momentum even alone
+  (~1e-3 over a second here).
