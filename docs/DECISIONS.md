@@ -697,3 +697,11 @@ again right away. An instance stays out until its model, its overrides or the wo
 instance compiles on its own (a conflict between them), the whole compile fails as before. `tests/isolation`: a
 Panda keeps running next to a soft body left out under the implicit integrator; switching the world to Euler brings
 the soft body back.
+
+### D58. Scale benchmark
+`tests/scale`: 8 Pandas and 2 Go2s under PD control, 300 Godot balls spawned over the first second (5 per tick),
+default settings. World tick (median / p95 / max): 2.0 / 3.2 / 6.8 ms unthreaded, 1.7 / 3.1 / 6.5 ms threaded (main
+thread); 3 background recompiles as the mirror pool runs out (300 balls, 16 sphere spares: each recompile compiles
+the current mirrors exactly); 11 couplings; everything finite, the Go2s standing. The runner checks median < 5 ms and
+p95 < 10 ms. The coupling proximity check (every uncoupled rigid mirror against every robot body's bounding sphere,
+36 000 sphere tests per tick here) is included and doesn't need a spatial index at this size.

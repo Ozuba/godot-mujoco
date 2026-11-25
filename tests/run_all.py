@@ -234,6 +234,12 @@ def main():
     r = run_test("isolation")
     add("A failing model is left out, the rest runs", r, "Panda keeps running (%s instance, %.2f s simulated) while a soft body that rejects the implicit integrator is left out with its error; Euler brings it back (%s instances)" % (
         (r.get("arm_runs") or [0, 0])[0], (r.get("arm_runs") or [0, 0])[1], r.get("soft_back_with_euler")) if "arm_runs" in r else "")
+    sc = [run_test("scale", ["--threaded=" + t]) for t in ("0", "1")]
+    sc_ok = all(x.get("passed") and x.get("go2_standing") and x.get("tick_median_us", 1e9) < 5000 and x.get("tick_p95_us", 1e9) < 10000 for x in sc)
+    add("Scale: 10 robots, 300 Godot balls", {"passed": sc_ok}, "world tick median %.1f / p95 %.1f / max %.1f ms (threaded: %.1f / %.1f / %.1f); %s recompiles, %s couplings, stable" % (
+        sc[0].get("tick_median_us", 0) / 1000, sc[0].get("tick_p95_us", 0) / 1000, sc[0].get("tick_max_us", 0) / 1000,
+        sc[1].get("tick_median_us", 0) / 1000, sc[1].get("tick_p95_us", 0) / 1000, sc[1].get("tick_max_us", 0) / 1000,
+        sc[0].get("recompiles"), sc[0].get("couplings")))
     r = run_test("perturb")
     add("Mouse drag (MujocoPerturber), monitors", r, "box held at the cursor by %.2f N (weight 9.81), arm link pulled with %.0f N, Godot box lifted to %.2f m; monitors %s" % (
         r.get("force_close_to_weight", 0), (r.get("arm_pulled") or [0, 0])[1], r.get("godot_box_lifted", 0), r.get("monitors_registered")) if "force_close_to_weight" in r else "")

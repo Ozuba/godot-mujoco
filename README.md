@@ -81,6 +81,11 @@ $GODOT --headless --path . --fixed-fps 60 res://main.tscn -- --test=pendulum
 | `adopt_grasp`, `adopt_exact` | the arm grasps and lifts an adopted Jolt box and releases it to Godot with its momentum; an `"exact"` tool recompiles once |
 | `perf`, `threaded` | the §11.1 performance targets; threaded stepping equals unthreaded stepping one tick later, bit for bit |
 | `coupling` | a Godot ball hits a free MuJoCo box in zero gravity: momentum conserved over mass ratios 1:2 to 1:100, threaded too, no energy created |
+| `momentum` | linear and angular momentum through coupling and adoption (spinning L-shaped body, off-centre hit), threaded too |
+| `static_mujoco` | Godot bodies land on, and raycasts hit, geoms on an MJCF's worldbody |
+| `restitution` | Godot's `bounce` in contacts MuJoCo resolves, both directions, against Godot's own result |
+| `isolation` | a model MuJoCo rejects is left out with its error; the rest of the world keeps running |
+| `scale` | 10 robots and 300 Godot balls: tick time and stability, threaded and not |
 | `perturb` | `MujocoPerturber`: Ctrl + drag holds a MuJoCo box at the cursor, pulls an arm link, lifts a Godot box; debugger monitors |
 | `decompose_import` | a box dropped into a U-shaped mesh rests inside it with `concave_collision = DECOMPOSE` (on the hull without) |
 | export | the demo exported as a `.pck` runs next to the engine binary with no source model files |
@@ -160,6 +165,10 @@ rod.size = PackedFloat64Array([0.02, 0, 0])   # packed arrays keep double precis
 - Joint limit arcs aren't drawn; the `debug_draw` flags stand in for editor gizmos (DECISIONS.md D41).
 - Mesh vertex and face data of a spec element can be set but not read back (no C accessor; DECISIONS.md D22).
 - MuJoCo → Godot momentum at release is exact to ~1e-8, limited by Godot's single-precision body velocities.
+- MuJoCo contacts cap restitution at about 0.68 (Godot `bounce` above that is capped, with a warning): less damped
+  MuJoCo contacts become unstable.
+- Godot integrates rotation without gyroscopic terms, so a tumbling asymmetric Godot body doesn't conserve angular
+  momentum even alone (~1e-3 per second); coupled bodies inherit that.
 - Reaction coupling covers Godot `RigidBody3D`s touching MuJoCo bodies; kinematic Godot bodies (`AnimatableBody3D`,
   `CharacterBody3D`) push MuJoCo bodies as infinitely heavy mirrors, as they do in Godot. Contacts between a Godot
   body and an adopted body are resolved by Godot only.
