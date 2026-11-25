@@ -96,13 +96,23 @@ $GODOT --headless --path . --fixed-fps 60 res://main.tscn -- --test=pendulum
 `demo/` is a Godot project. Run `tests/setup_models.sh demo` to link the Menagerie models into it, import it twice
 (`$GODOT --headless --path demo --import`), then open or run it.
 
-- **`interaction.tscn`** shows MuJoCo and Godot physics interacting: the Panda picks Godot boxes off a pedestal and
-  drops them into a Godot bin (adopted while held); Godot balls rain on a Go2 holding its stance (proxies and
-  mirrors); a Godot turnstile sweeps MuJoCo crates around a Godot pen. Left click throws balls, Ctrl + left drag
-  grabs any robot link, crate or ball (a `MujocoPerturber` node), right drag orbits,
-  the wheel zooms, 1/2/3/0 pick a view, F1 toggles debug draw (collision geoms, contacts, forces, adopted bodies),
-  P pauses. Run it with `$GODOT --path demo res://interaction.tscn`. The stations are nodes in the scene
-  (`PickAndPlace`, `BallRain`, `TurnstilePen`), editable in the editor.
+- **`interaction.tscn`** (the main scene) is a showcase of six stations, each demonstrating one part of the
+  integration, with a guide line at the bottom of the screen and keys 1–6 (0: overview) to visit them:
+  1. **Turnstile (mirrors):** a Godot `AnimatableBody3D` sweeps MuJoCo crates around a Godot pen.
+  2. **Pick and place (adoption):** the Panda picks Godot boxes off a pedestal and drops them into a Godot bin;
+     MuJoCo simulates each box while it's held.
+  3. **Ball rain (reaction coupling):** Godot balls hit a Go2 holding its stance; both react with their real masses.
+  4. **Trimesh terrain:** the MuJoCo humanoid ragdolls down a staircase and a bumpy valley built as one Godot
+     triangle mesh (`stations/terrain_station.gd`).
+  5. **Weld & IK:** a Panda reaches a crate with Jacobian IK, and the `contact_started` signal of a fingertip
+     `MujocoAttachment3D`, connected in the scene, switches on a `MujocoWeld3D` to carry it (`stations/weld_station.gd`).
+  6. **Controller:** a `MujocoController` balances a cart-pole with LQR at 500 Hz through regular shoves
+     (`stations/balancer.gd`).
+
+  Hovering shows what a Godot raycast reports under the cursor (MuJoCo bodies appear as `MujocoBody` handles through
+  their proxies). Left click throws balls, Ctrl + left drag grabs any robot link, crate or ball (a `MujocoPerturber`
+  node), right drag orbits, the wheel zooms, F1 toggles debug draw (collision geoms, contacts, forces, adopted
+  bodies), P pauses. The stations are nodes in the scene, editable in the editor.
 - **`main.tscn`**: the Panda waves, the Go2 stands under a PD controller, and a Collada URDF arm swings.
 
 ## Using it

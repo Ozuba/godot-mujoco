@@ -333,8 +333,8 @@ def main():
     code, log = godot(["--headless", "--path", DEMO, "--audio-driver", "Dummy", "--fixed-fps", "60", "res://interaction.tscn",
                        "--", "--smoke=" + out], timeout=300)
     r = result_line(log) or {"passed": False, "error": "no result (exit %d)" % code}
-    add("Interaction demo: grasp, ball rain, turnstile", r, "%s pick-and-place cycles, %s boxes in the bin; Go2 pushed %.2f m, standing %s; crates swept %.2f m; %s mirrors" % (
-        r.get("cycles"), r.get("boxes_in_bin"), r.get("go2_max_push", 0), r.get("go2_standing"), r.get("crates_moved", 0), r.get("mirrors")) if "cycles" in r else "")
+    add("Showcase demo: all six stations", r, "%s pick-and-place cycles, %s boxes in the bin; Go2 pushed %.2f m, standing %s; crates swept %.2f m; humanoid down the trimesh stairs %s times; %s welds, %s crates delivered; cart-pole within %.2f rad through %s shoves" % (
+        r.get("cycles"), r.get("boxes_in_bin"), r.get("go2_max_push", 0), r.get("go2_standing"), r.get("crates_moved", 0), r.get("humanoid_tumbles"), r.get("welds"), r.get("crates_delivered"), r.get("cartpole_max_angle", 9), r.get("cartpole_shoves")) if "cycles" in r else "")
 
     # Export test: .pck of the demo, run next to a copy of the engine binary with no sources.
     exp = os.path.join(work, "export")
@@ -354,7 +354,7 @@ def main():
     except OSError:
         shutil.copy(GODOT, exe)
     def run_pck():
-        p = subprocess.run([exe, "--headless", "--main-pack", "demo.pck", "--fixed-fps", "60", "--audio-driver", "Dummy", "--",
+        p = subprocess.run([exe, "--headless", "--main-pack", "demo.pck", "--fixed-fps", "60", "--audio-driver", "Dummy", "res://main.tscn", "--",
                             "--smoke=" + os.path.join(run_dir, "smoke.json")], cwd=run_dir, capture_output=True, text=True, timeout=300)
         if p.returncode < 0:
             CRASHES.append("exported demo: signal %d" % -p.returncode)
@@ -383,7 +383,7 @@ def main():
         os.makedirs(rel)
         rexe = os.path.join(rel, "demo.x86_64")
         godot(["--headless", "--path", DEMO, "--export-release", "Linux", rexe], timeout=600)
-        p = subprocess.run([rexe, "--headless", "--fixed-fps", "60", "--audio-driver", "Dummy", "--", "--smoke=" + os.path.join(rel, "smoke.json")],
+        p = subprocess.run([rexe, "--headless", "--fixed-fps", "60", "--audio-driver", "Dummy", "res://main.tscn", "--", "--smoke=" + os.path.join(rel, "smoke.json")],
                            cwd=rel, capture_output=True, text=True, timeout=300)
         r = result_line(p.stdout + p.stderr) or {"passed": False, "error": "no result (exit %d)" % p.returncode}
         add("Release export (official template) runs", r, "go2 standing at %.3f m" % r.get("go2_base_height", 0) if "go2_base_height" in r else "")

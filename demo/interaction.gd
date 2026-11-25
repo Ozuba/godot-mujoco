@@ -1,12 +1,15 @@
-# Interaction demo: MuJoCo robots and Godot physics in one scene. The stations are nodes in
-# interaction.tscn (move or edit them in the editor); this script drives them.
-#  - Pick and place: the Panda grasps Godot rigid boxes (adopted by MuJoCo while it holds them) and
-#    drops them into a Godot bin, where Godot physics takes them back.
-#  - Ball rain: Godot balls hit a standing Go2. They bounce off its proxies; the Go2 feels them
-#    through their mirrors and recovers under its PD controller.
-#  - Turnstile: a Godot AnimatableBody3D sweeps MuJoCo crates around a Godot pen.
-#  - Click to throw your own balls at anything.
-# Controls: left click throw, Ctrl + left drag grabs anything (MujocoPerturber node), right drag orbit, wheel zoom, 1/2/3/0 focus, F1 debug draw, P pause.
+# godot_mujoco showcase: MuJoCo robots and Godot physics in one scene. The stations are nodes in
+# interaction.tscn (move or edit them in the editor); this script drives the first three and the
+# camera, the others have their own scripts in stations/.
+#  1 Turnstile: a Godot AnimatableBody3D sweeps MuJoCo crates around a Godot pen (mirrors).
+#  2 Pick and place: the Panda grasps Godot rigid boxes (adopted by MuJoCo while it holds them) and
+#    drops them into a Godot bin, where Godot physics takes them back (adoption).
+#  3 Ball rain: Godot balls hit a standing Go2; both react with their real masses (reaction coupling).
+#  4 Trimesh terrain: the MuJoCo humanoid ragdolls down a Godot triangle-mesh staircase.
+#  5 Weld & IK: a Panda reaches a crate with Jacobian IK; a contact signal turns on a MujocoWeld3D.
+#  6 Controller: a cart-pole balanced by a MujocoController at 500 Hz.
+#  Click to throw balls at anything; hover anything to see what Godot's physics queries see there.
+# Controls: left click throw, Ctrl + left drag grabs anything (MujocoPerturber node), right drag orbit, wheel zoom, 1-6/0 focus, F1 debug draw, P pause.
 # `-- --smoke=<out.json>` runs headless for a while and checks that everything interacted.
 # `-- --shot=<file.png>@<tick>[,...]` saves screenshots (windowed runs), `--view=<0-3>` picks the
 # camera, `--debug` starts with debug draw.
@@ -22,6 +25,23 @@ const DEBUG_FLAGS := 2 | 4 | 8 | 128 # collision geoms, contacts, contact forces
 @onready var go2: MujocoModel3D = $BallRain/Go2
 @onready var crates: MujocoModel3D = $TurnstilePen/Crates
 @onready var turnstile: AnimatableBody3D = $TurnstilePen/Turnstile
+@onready var terrain: Node3D = $TrimeshTerrain
+@onready var weld_station: Node3D = $WeldStation
+@onready var controller_station: Node3D = $ControllerStation
+
+const STATIONS := [
+	["Overview", "Every station at once. Hover anything: the line at the bottom is what a Godot raycast reports there."],
+	["1  Turnstile (mirrors)", "A Godot AnimatableBody3D sweeps 15 MuJoCo crates. MuJoCo sees it as a mirror: a kinematic body it can't push back."],
+	["2  Pick and place (adoption)", "The Panda grasps Godot RigidBody3D boxes. Inside its interaction_radius MuJoCo simulates them (green in debug draw) for real friction; in the bin Godot takes them back."],
+	["3  Ball rain (reaction coupling)", "Godot balls hit the Go2. Each engine resolves the contact with both masses: the dog feels the hits and recovers under its PD controller."],
+	["4  Trimesh terrain", "A Godot triangle mesh (stairs and bumps, ConcavePolygonShape3D) is exact in MuJoCo: convex prisms behind its faces. The humanoid ragdolls down it."],
+	["5  Weld & IK", "Jacobian IK (MujocoBody.get_jacobian) brings the fingertips to the crate; the Fingertip attachment's contact_started signal turns on a MujocoWeld3D."],
+	["6  Controller", "A MujocoController runs LQR between MuJoCo substeps (500 Hz) and keeps the cart-pole up. It gets shoved every 4 s; Ctrl + drag it yourself."],
+]
+var view := 0
+var guide: Label
+var signs: Array[Label3D] = []
+var hover_text := ""
 
 var panda_home: PackedFloat64Array
 var go2_home: PackedFloat64Array
@@ -36,10 +56,10 @@ var boxes: Array[RigidBody3D] = []
 var balls: Array[RigidBody3D] = []
 
 # Camera orbit.
-var focus := Vector3(-0.2, 0.3, 0)
+var focus := Vector3(0, 0.3, -2.0)
 var yaw := 0.0
-var pitch := -0.55
-var dist := 5.8
+var pitch := -0.6
+var dist := 9.5
 var orbiting := false
 
 var tick := 0
@@ -65,6 +85,31 @@ func _ready() -> void:
 	world.body_released.connect(func(_b): stats["releases"] += 1)
 	panda_home = panda.get_ctrl()
 	go2_home = go2.get_qpos()
+	guide = Label.new()
+	guide.add_theme_color_override("font_color", Color(1, 1, 1))
+	guide.add_theme_color_override("font_outline_color", Color(0, 0, 0))
+	guide.add_theme_constant_override("outline_size", 4)
+	guide.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	guide.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	guide.offset_left = 12
+	guide.offset_right = -12
+	guide.offset_top = -96
+	guide.offset_bottom = -8
+	guide.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	add_child(guide)
+	# Floating signs over the stations, shown in the overview.
+	var anchors := [$TurnstilePen, $PickAndPlace/Panda, $BallRain, terrain, weld_station, controller_station]
+	for i in anchors.size():
+		var sign := Label3D.new()
+		sign.text = ["1  Turnstile", "2  Pick & place", "3  Ball rain", "4  Trimesh terrain", "5  Weld & IK", "6  Controller"][i]
+		sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		sign.pixel_size = 0.004
+		sign.font_size = 56
+		sign.outline_size = 14
+		sign.no_depth_test = true
+		sign.position = anchors[i].global_position + Vector3(0, 1.35, 0)
+		add_child(sign)
+		signs.append(sign)
 	_update_camera()
 
 func _mat(c: Color, rough := 0.8) -> StandardMaterial3D:
@@ -175,15 +220,20 @@ func _pick_and_place() -> void:
 	match phase:
 		"start":
 			if tick == 20:
-				# Between the open fingertips in the home pose, just above the pedestal.
+				_next("spawn")
+		"spawn":
+			_set_panda({7: 255.0})
+			# Wait until the hand is still (after startup or the return swing), so the box appears
+			# between the open fingertips and stays there.
+			if phase_tick >= 40 and panda.body("hand").linear_velocity.length() < 0.002 and panda.body("hand").angular_velocity.length() < 0.01:
 				var lf: Transform3D = panda.body("left_finger").global_transform
 				var rf: Transform3D = panda.body("right_finger").global_transform
 				var approach: Vector3 = panda.body("hand").global_transform.basis.z.normalized()
 				grasp_center = (lf.origin + rf.origin) * 0.5 + approach * 0.045
-				_next("spawn")
-		"spawn":
-			_set_panda({7: 255.0})
-			if phase_tick == 40:
+				# A box left behind by a missed grasp would overlap the new one: clear it.
+				for b in boxes:
+					if is_instance_valid(b) and b.global_position.distance_to(grasp_center) < 0.08:
+						b.queue_free()
 				box = _spawn_box(grasp_center)
 				_next("settle")
 		"settle":
@@ -235,12 +285,60 @@ func _update_stats() -> void:
 			moved += crates.body("crate%d" % k).global_transform.origin.distance_to(crate_start[k])
 		stats["crates_moved"] = moved / 15.0
 	var s := world.get_stats()
-	hud.text = "MuJoCo + Godot interaction   [LMB throw  Ctrl+drag grab  RMB orbit  wheel zoom  1/2/3/0 focus  F1 debug draw  P pause]\n" + \
+	var cp_angle: float = controller_station.angle()
+	var bal = controller_station.balancer
+	hud.text = "godot_mujoco showcase   [LMB throw  Ctrl+drag grab  RMB orbit  wheel zoom  1-6 / 0 stations  F1 debug draw  P pause]\n" + \
 		"tick %.0f us (MuJoCo step %.0f us)   mirrors %d   proxies %d   adopted %d   recompiles %d\n" % [
 			s.get("tick_time_usec", 0), s.get("step_time_usec", 0), s.get("mirrors", 0), s.get("proxies", 0),
 			world.get_adopted_bodies().size(), s.get("recompiles", 0)] + \
-		"pick & place cycles %d (adoptions %d, releases %d)   Go2 pushed up to %.2f m   crates swept %.2f m on average" % [
-			cycles, stats["adoptions"], stats["releases"], stats["go2_max_push"], stats["crates_moved"]]
+		"pick & place cycles %d (adoptions %d, releases %d)   Go2 pushed up to %.2f m   crates swept %.2f m on average\n" % [
+			cycles, stats["adoptions"], stats["releases"], stats["go2_max_push"], stats["crates_moved"]] + \
+		"humanoid tumbles %d   welds %d, crates delivered %d (%s)   cart-pole %+.1f deg, controller %d calls/s" % [
+			terrain.tumbles, weld_station.welds, weld_station.delivered, weld_station.phase, rad_to_deg(cp_angle), _controller_rate(bal)]
+	_update_guide()
+
+var _rate_prev_calls := 0
+var _rate_prev_usec := 0
+var _rate := 0
+func _controller_rate(bal) -> int:
+	var now := Time.get_ticks_usec()
+	if now - _rate_prev_usec > 1000000:
+		if _rate_prev_usec > 0:
+			_rate = int((bal.calls - _rate_prev_calls) * 1e6 / (now - _rate_prev_usec))
+		_rate_prev_calls = bal.calls
+		_rate_prev_usec = now
+	return _rate
+
+func _update_guide() -> void:
+	var st: Array = STATIONS[view]
+	guide.text = "%s\n%s\n%s" % [st[0], st[1], hover_text]
+
+# What Godot's physics queries see under the mouse: MuJoCo bodies appear as their proxies, whose
+# collider is a MujocoBody handle; Godot bodies say what MuJoCo does with them.
+func _hover(pos: Vector2) -> void:
+	var o := cam.project_ray_origin(pos)
+	var q := PhysicsRayQueryParameters3D.create(o, o + cam.project_ray_normal(pos) * 50.0)
+	var hit := get_world_3d().direct_space_state.intersect_ray(q)
+	var c: Object = hit.get("collider")
+	if c == null:
+		hover_text = "hover: nothing"
+	elif c is MujocoBody:
+		var b := c as MujocoBody
+		hover_text = "hover: MuJoCo body '%s' of %s (mass %.2f kg), seen by Godot through its proxy" % [b.name, b.instance.name if b.instance else "?", b.mass]
+	elif c is RigidBody3D:
+		var adopted := world.get_adopted_bodies().has(c)
+		hover_text = "hover: Godot RigidBody3D '%s' (%.2f kg): %s" % [c.name, (c as RigidBody3D).mass,
+			"adopted, MuJoCo simulates it now" if adopted else "Godot simulates it; MuJoCo sees a mirror or a coupled spare"]
+	elif c is AnimatableBody3D or c is CharacterBody3D:
+		hover_text = "hover: Godot %s '%s': mirrored into MuJoCo (kinematic)" % [c.get_class(), c.name]
+	elif c is StaticBody3D:
+		var shape_kind := ""
+		for ch in (c as Node).get_children():
+			if ch is CollisionShape3D and ch.shape is ConcavePolygonShape3D:
+				shape_kind = ", a triangle mesh"
+		hover_text = "hover: Godot StaticBody3D '%s'%s: shared into MuJoCo as static geometry" % [c.name, shape_kind]
+	else:
+		hover_text = "hover: %s" % c
 
 # ---------------------------------------------------------------------------------------------
 # Input and camera
@@ -263,9 +361,11 @@ func _unhandled_input(e: InputEvent) -> void:
 		yaw -= e.relative.x * 0.005
 		pitch = clampf(pitch - e.relative.y * 0.005, -1.4, -0.05)
 		_update_camera()
+	elif e is InputEventMouseMotion:
+		_hover(e.position)
 	elif e is InputEventKey and e.pressed and not e.echo:
 		match e.keycode:
-			KEY_0, KEY_1, KEY_2, KEY_3:
+			KEY_0, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6:
 				_view(e.keycode - KEY_0)
 			KEY_F1:
 				world.debug_draw = 0 if world.debug_draw != 0 else DEBUG_FLAGS
@@ -273,6 +373,9 @@ func _unhandled_input(e: InputEvent) -> void:
 				world.paused = not world.paused
 
 func _view(n: int) -> void:
+	view = n if n >= 0 and n < STATIONS.size() else 0
+	for sign in signs:
+		sign.visible = view == 0
 	match n:
 		1:
 			_focus(pen_center(), 3.8, 0.0, -0.75)
@@ -280,8 +383,14 @@ func _view(n: int) -> void:
 			_focus(Vector3(-0.15, 0.35, -0.3), 2.4, -0.7, -0.4)
 		3:
 			_focus(go2_pos() + Vector3(0, 0.2, 0), 2.6, 0.5, -0.4)
+		4:
+			_focus(terrain.global_position + Vector3(0, 0.35, 0), 3.0, 0.55, -0.35)
+		5:
+			_focus(weld_station.global_position + Vector3(0.15, 0.3, -0.3), 2.0, 0.35, -0.35)
+		6:
+			_focus(controller_station.global_position + Vector3(0, 0.45, 0), 2.2, 0.0, -0.2)
 		_:
-			_focus(Vector3(-0.2, 0.3, 0), 5.8, 0.0, -0.55)
+			_focus(Vector3(0, 0.3, -2.0), 9.5, 0.0, -0.6)
 
 func _focus(p: Vector3, d: float, y: float, pt: float) -> void:
 	focus = p
@@ -309,7 +418,16 @@ func _write_smoke() -> void:
 	var r := {"cycles": cycles, "adoptions": stats["adoptions"], "releases": stats["releases"], "boxes_in_bin": in_bin,
 		"go2_max_push": stats["go2_max_push"], "go2_standing": base_y > 0.2, "go2_base_y": base_y,
 		"crates_moved": stats["crates_moved"], "mirrors": world.get_stats()["mirrors"], "recompiles": world.get_stats()["recompiles"]}
-	var ok: bool = cycles >= 3 and in_bin >= 2 and stats["releases"] >= 2 and stats["go2_max_push"] > 0.005 and r["go2_standing"] and stats["crates_moved"] > 0.1
+	r["humanoid_tumbles"] = terrain.tumbles
+	r["humanoid_lowest"] = terrain.lowest
+	r["welds"] = weld_station.welds
+	r["crates_delivered"] = weld_station.delivered
+	r["cartpole_max_angle"] = controller_station.balancer.max_angle
+	r["cartpole_shoves"] = controller_station.shoves
+	r["controller_calls"] = controller_station.balancer.calls
+	var ok: bool = cycles >= 3 and in_bin >= 2 and stats["releases"] >= 2 and stats["go2_max_push"] > 0.005 and r["go2_standing"] and stats["crates_moved"] > 0.1 \
+		and terrain.tumbles >= 3 and terrain.lowest < 0.45 and weld_station.welds >= 2 and weld_station.delivered >= 1 \
+		and controller_station.balancer.max_angle < 0.35 and controller_station.shoves >= 5
 	r["passed"] = ok
 	var f := FileAccess.open(smoke_out, FileAccess.WRITE)
 	f.store_line(JSON.stringify(r))

@@ -1,0 +1,9 @@
+<!-- A crate for the showcase's weld station (z up): carried by a MujocoWeld3D, not by friction. -->
+<mujoco model="weld_crate">
+  <worldbody>
+    <body name="crate" pos="0 0 0">
+      <freejoint/>
+      <geom type="box" size="0.035 0.035 0.035" mass="0.25" rgba="0.95 0.55 0.15 1" friction="0.8"/>
+    </body>
+  </worldbody>
+</mujoco>
