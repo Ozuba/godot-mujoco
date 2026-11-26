@@ -1,0 +1,28 @@
+<!-- Showcase station 8 (z up): two weights on one tendon wrapped over a wheel (an Atwood machine). The
+     tendon wraps the cylinder on the side of the "over" site; its length limit is the belt length.
+     The heavier weight sinks to its joint limit; the station resets it every few seconds. -->
+<mujoco model="pulley">
+  <worldbody>
+    <geom name="post" type="box" size="0.025 0.025 0.5" pos="0 0.08 0.5" rgba="0.35 0.35 0.4 1"/>
+    <geom name="axle" type="cylinder" fromto="0 0.08 1.0 0 -0.04 1.0" size="0.012" rgba="0.35 0.35 0.4 1"/>
+    <geom name="wheel" type="cylinder" fromto="0 -0.025 1.0 0 0.025 1.0" size="0.12" rgba="0.75 0.75 0.8 1" contype="0" conaffinity="0"/>
+    <site name="over" pos="0 0 1.25"/>
+    <body name="heavy" pos="-0.12 0 0.55">
+      <joint name="heavy" type="slide" axis="0 0 1" range="-0.45 0.3" damping="0.05"/>
+      <geom name="heavy" type="box" size="0.05 0.05 0.05" mass="1.3" rgba="0.9 0.5 0.1 1"/>
+      <site name="heavy_top" pos="0 0 0.05"/>
+    </body>
+    <body name="light" pos="0.12 0 0.55">
+      <joint name="light" type="slide" axis="0 0 1" range="-0.45 0.3" damping="0.05"/>
+      <geom name="light" type="box" size="0.04 0.04 0.04" mass="1.0" rgba="0.2 0.6 0.9 1"/>
+      <site name="light_top" pos="0 0 0.04"/>
+    </body>
+  </worldbody>
+  <tendon>
+    <spatial name="belt" limited="true" range="0 1.18" width="0.005" rgba="0.1 0.1 0.1 1">
+      <site site="heavy_top"/>
+      <geom geom="wheel" sidesite="over"/>
+      <site site="light_top"/>
+    </spatial>
+  </tendon>
+</mujoco>

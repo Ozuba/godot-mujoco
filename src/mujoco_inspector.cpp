@@ -1,6 +1,7 @@
 #include "mujoco_inspector.h"
 
 #include "mj_util.h"
+#include "mujoco_editor_tools.h"
 #include "mujoco_model_3d.h"
 
 #include <godot_cpp/classes/button.hpp>
@@ -78,6 +79,11 @@ void MujocoInspectorPlugin::_parse_begin(Object *p_object) {
 		Tree *tree = memnew(Tree);
 		tree->set_custom_minimum_size(Vector2(0, 220));
 		tree->set_hide_root(true);
+		tree->set_tooltip_text("Select a body or joint to highlight it in the 3D viewport. Drag a joint's handle there to pose it; click a body there to find it here.");
+		tree_items.clear();
+		tree_id = ObjectID(tree->get_instance_id());
+		tree_node = ObjectID(inst->get_instance_id());
+		tree->connect("item_selected", callable_mp(this, &MujocoInspectorPlugin::_tree_selected));
 		TreeItem *root = tree->create_item();
 		std::vector<TreeItem *> items(ref->nbody, nullptr);
 		items[0] = root;
@@ -86,17 +92,65 @@ void MujocoInspectorPlugin::_parse_begin(Object *p_object) {
 			TreeItem *it = tree->create_item(parent);
 			String name = mj_name(ref, mjOBJ_BODY, b);
 			it->set_text(0, name.begins_with("__") ? String("(unnamed)") : name);
+			it->set_metadata(0, Vector2i(0, b));
+			tree_items[b] = it;
 			items[b] = it;
 			for (int j = ref->body_jntadr[b]; j >= 0 && j < ref->body_jntadr[b] + ref->body_jntnum[b]; j++) {
 				TreeItem *ji = tree->create_item(it);
 				String jn = mj_name(ref, mjOBJ_JOINT, j);
 				ji->set_text(0, vformat("%s (%s joint)", jn.begins_with("__") ? String("unnamed") : jn, joint_type_name(ref->jnt_type[j])));
 				ji->set_custom_color(0, Color(0.7, 0.85, 1.0));
+				ji->set_metadata(0, Vector2i(1, j));
+				tree_items[((int64_t)1 << 32) | j] = ji;
 			}
 		}
 		box->add_child(tree);
+		// The rebuilt tree shows the current highlight (the inspector rebuilds on property list changes).
+		if (gizmo) {
+			int hj = gizmo->get_highlight_joint(inst), hb = gizmo->get_highlight_body(inst);
+			TreeItem **sel = tree_items.getptr(hj >= 0 ? (((int64_t)1 << 32) | hj) : (int64_t)hb);
+			if ((hj >= 0 || hb >= 0) && sel) {
+				(*sel)->select(0);
+			} else {
+				gizmo->set_highlight(nullptr, -1, -1); // another node: nothing highlighted yet
+			}
+		}
 	}
 	add_custom_control(box);
+}
+
+void MujocoInspectorPlugin::_tree_selected() {
+	Tree *tree = Object::cast_to<Tree>(ObjectDB::get_instance(tree_id));
+	MujocoModel3D *node = Object::cast_to<MujocoModel3D>(ObjectDB::get_instance(tree_node));
+	TreeItem *it = tree ? tree->get_selected() : nullptr;
+	if (!it || !node || !gizmo || node->get_model().is_null()) {
+		return;
+	}
+	Vector2i meta = it->get_metadata(0);
+	const mjModel *ref = node->get_model()->get_reference_model();
+	if (meta.x == 1) {
+		gizmo->set_highlight(node, ref && meta.y < ref->njnt ? ref->jnt_bodyid[meta.y] : -1, meta.y);
+	} else {
+		gizmo->set_highlight(node, meta.y, -1);
+	}
+}
+
+void MujocoInspectorPlugin::select_in_tree(MujocoModel3D *p_node, int p_ref_body, int p_ref_joint) {
+	Tree *tree = Object::cast_to<Tree>(ObjectDB::get_instance(tree_id));
+	if (!tree || !p_node || tree_node != ObjectID(p_node->get_instance_id())) {
+		return;
+	}
+	TreeItem **it = tree_items.getptr(p_ref_joint >= 0 ? (((int64_t)1 << 32) | p_ref_joint) : (int64_t)p_ref_body);
+	if (!it) {
+		if (TreeItem *sel = tree->get_selected()) {
+			sel->deselect(0);
+		}
+		return;
+	}
+	if (tree->get_selected() != *it) {
+		(*it)->select(0);
+	}
+	tree->scroll_to_item(*it);
 }
 
 void MujocoInspectorPlugin::_reimport(const Ref<MujocoModel> &p_model) {

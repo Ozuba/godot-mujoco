@@ -1,0 +1,22 @@
+<!-- Showcase station 7 (z up): a cloth pinned to four posts catches MuJoCo balls. The cloth is a 2D
+     flex held together by soft edge constraints (flex elasticity would need the Euler integrator for
+     the whole world). Godot sees the cloth through its flex proxy: thrown Godot balls bounce off it. -->
+<mujoco model="hammock">
+  <default>
+    <geom rgba="0.45 0.35 0.25 1"/>
+  </default>
+  <worldbody>
+    <geom name="post_a" type="cylinder" fromto="-0.38 -0.38 0 -0.38 -0.38 0.72" size="0.025"/>
+    <geom name="post_b" type="cylinder" fromto="0.38 -0.38 0 0.38 -0.38 0.72" size="0.025"/>
+    <geom name="post_c" type="cylinder" fromto="-0.38 0.38 0 -0.38 0.38 0.72" size="0.025"/>
+    <geom name="post_d" type="cylinder" fromto="0.38 0.38 0 0.38 0.38 0.72" size="0.025"/>
+    <flexcomp name="net" type="grid" count="9 9 1" spacing="0.09 0.09 0.09" pos="0 0 0.7" radius="0.01" dim="2" mass="0.3" rgba="0.2 0.55 0.95 1">
+      <edge equality="true" solref="0.015 0.5"/>
+      <contact selfcollide="none" condim="3"/>
+      <pin id="0 8 72 80"/>
+    </flexcomp>
+    <body name="ball0" pos="-0.1 0.05 1.2"><freejoint/><geom type="sphere" size="0.07" mass="0.4" rgba="1 0.45 0.1 1"/></body>
+    <body name="ball1" pos="0.12 -0.08 1.5"><freejoint/><geom type="sphere" size="0.06" mass="0.3" rgba="0.95 0.85 0.15 1"/></body>
+    <body name="ball2" pos="0.0 0.15 1.8"><freejoint/><geom type="sphere" size="0.08" mass="0.5" rgba="0.9 0.2 0.35 1"/></body>
+  </worldbody>
+</mujoco>

@@ -7,6 +7,10 @@
 #include <godot_cpp/classes/editor_plugin.hpp>
 #include <godot_cpp/classes/editor_scene_post_import_plugin.hpp>
 #include <godot_cpp/classes/editor_inspector_plugin.hpp>
+#include <godot_cpp/classes/camera3d.hpp>
+#include <godot_cpp/classes/editor_node3d_gizmo_plugin.hpp>
+#include <godot_cpp/classes/input_event.hpp>
+#include <godot_cpp/classes/node3d.hpp>
 
 namespace godot_mujoco {
 
@@ -20,6 +24,13 @@ enum class SourceKind {
 // Builds a self-contained MujocoModel from a model file: pre-processed MJCF text plus every file
 // it needs, read through mjVFS at runtime.
 Error import_model_file(const String &p_source, SourceKind p_kind, const Dictionary &p_options, Ref<MujocoModel> &r_model, String &r_log);
+
+// .xml handling (D77): the root element's name of an XML file, whether another MJCF file nearby
+// includes a file, and setting the files found not to be models to Godot's "skip" importer once the
+// import pass is over (called on EditorFileSystem.resources_reimported).
+String xml_file_root(const String &p_path);
+bool mjcf_is_included(const String &p_abs);
+void apply_pending_import_skips();
 
 class MujocoImportPluginBase : public EditorImportPlugin {
 	GDCLASS(MujocoImportPluginBase, EditorImportPlugin)
@@ -138,9 +149,22 @@ protected:
 	static void _bind_methods() {}
 	void _notification(int p_what);
 	void _decompose_selection();
+	Vector<ObjectID> viewport_tools; // MujocoViewportDrop overlays (D75)
+	void _attach_viewport_tools();
+	void _detach_viewport_tools();
+	Ref<EditorNode3DGizmoPlugin> joint_gizmo; // MujocoJointGizmoPlugin (D76)
+	ObjectID edited_model;
+	Vector<ObjectID> selected_models; // their gizmos draw only while selected
+	void _selection_changed();
+	void _resources_reimported(const PackedStringArray &p_files);
+	void _catch_up_imports();
+	bool catch_up_scanned = false;
 
 public:
 	String _get_plugin_name() const override { return "godot_mujoco"; }
+	bool _handles(Object *p_object) const override;
+	void _edit(Object *p_object) override;
+	int32_t _forward_3d_gui_input(Camera3D *p_camera, const Ref<InputEvent> &p_event) override;
 };
 
 } // namespace godot_mujoco

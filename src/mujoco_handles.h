@@ -8,6 +8,7 @@
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_float64_array.hpp>
+#include <godot_cpp/variant/packed_vector3_array.hpp>
 #include <godot_cpp/variant/typed_array.hpp>
 
 #include <vector>
@@ -65,6 +66,7 @@ protected:
 public:
 	Transform3D get_global_transform() const;
 	void set_global_transform(const Transform3D &p_transform);
+	bool is_mocap() const;
 	Vector3 get_linear_velocity() const;
 	void set_linear_velocity(const Vector3 &p_velocity);
 	Vector3 get_angular_velocity() const;
@@ -158,6 +160,23 @@ public:
 	void set_collision_layer(int p_layer);
 	int get_collision_mask() const;
 	void set_collision_mask(int p_mask);
+};
+
+// A tendon of a model (D69): length and velocity, limits, and the forces acting along it.
+class MujocoTendon : public MujocoHandle {
+	GDCLASS(MujocoTendon, MujocoHandle)
+
+protected:
+	static void _bind_methods();
+
+public:
+	double get_length() const;
+	double get_velocity() const;
+	bool is_limited() const;
+	Vector2 get_limits() const;
+	double get_actuator_force() const;
+	double get_limit_force() const;
+	PackedVector3Array get_path() const;
 };
 
 // An equality constraint (weld, connect, joint, tendon...) of a model, or one added to the world with

@@ -132,6 +132,7 @@ public:
 	void set_mirror_layers(int64_t p_v);
 	int64_t get_mirror_layers() const { return values.mirror_layers; }
 	Array get_contact_pairs() const;
+	Dictionary cast_ray(const Vector3 &p_from, const Vector3 &p_to, bool p_include_static = true, const Ref<MujocoBody> &p_exclude = Ref<MujocoBody>(), int p_groups = 0x3f);
 	void set_proxies(bool p_v);
 	bool get_proxies() const { return values.proxies; }
 	void set_options_source(const NodePath &p_path);

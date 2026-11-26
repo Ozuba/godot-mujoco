@@ -11,6 +11,12 @@
 [ext_resource type="MujocoModel" uid="uid://ckcvrd1cgd655" path="res://models/humanoid/humanoid.mjcf" id="9_hum"]
 [ext_resource type="MujocoModel" uid="uid://dd7miedi3ilhp" path="res://models/showcase/weld_crate.mjcf" id="10_crate"]
 [ext_resource type="MujocoModel" uid="uid://n1ndpdlacrt5" path="res://models/showcase/cartpole.mjcf" id="11_cp"]
+[ext_resource type="Script" uid="uid://dpyucqrifwhhw" path="res://stations/deformables_station.gd" id="12_def"]
+[ext_resource type="Script" uid="uid://cqvmb5wb221o4" path="res://stations/tendon_station.gd" id="13_ten"]
+[ext_resource type="MujocoModel" uid="uid://bef8nkuvd5pf1" path="res://models/showcase/hammock.mjcf" id="14_ham"]
+[ext_resource type="MujocoModel" uid="uid://bbuxxq2ulj8s6" path="res://models/showcase/jelly.mjcf" id="15_jel"]
+[ext_resource type="MujocoModel" uid="uid://cm7clquomrx2t" path="res://models/showcase/crane.mjcf" id="16_cra"]
+[ext_resource type="MujocoModel" uid="uid://edjg2hud1m8t" path="res://models/showcase/pulley.mjcf" id="17_pul"]
 
 [sub_resource type="Environment" id="env"]
 background_mode = 1
@@ -165,12 +171,19 @@ fov = 55.0
 cone = 1
 impratio = 100.0
 threaded = true
+coupling_pool = {
+"box": 8,
+"capsule": 2,
+"cylinder": 2,
+"sphere": 24
+}
 mirror_pool = {
 "box": 24,
 "capsule": 8,
 "cylinder": 8,
 "sphere": 48
 }
+debug_draw = 128
 
 [node name="HUD" type="Label" parent="." unique_id=444774468]
 offset_left = 12.0
@@ -193,6 +206,9 @@ mesh = SubResource("BoxMesh_0bvcc")
 [node name="Panda" type="MujocoModel3D" parent="PickAndPlace" unique_id=1533789124]
 model = ExtResource("2_h6p6c")
 keyframe = "home"
+initial_joint_positions = {
+"joint7": -2.4211807887881993
+}
 overrides = {
 "actuator/actuator8/biasprm": PackedFloat64Array(0, -1000, -10, 0, 0, 0, 0, 0, 0, 0),
 "actuator/actuator8/gainprm": PackedFloat64Array(0.1568627451, 0, 0, 0, 0, 0, 0, 0, 0, 0)
@@ -362,5 +378,29 @@ transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 0, 0, 0)
 [node name="Balancer" type="MujocoController" parent="ControllerStation/CartPole" unique_id=587915287]
 thread_safe = true
 script = ExtResource("8_bal")
+
+[node name="DeformablesStation" type="Node3D" parent="." unique_id=119378595]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -2.2, 0, -7.1)
+script = ExtResource("12_def")
+
+[node name="Hammock" type="MujocoModel3D" parent="DeformablesStation" unique_id=1597526505]
+model = ExtResource("14_ham")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.6, 0, 0)
+
+[node name="Jelly" type="MujocoModel3D" parent="DeformablesStation" unique_id=58505580]
+model = ExtResource("15_jel")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.75, 0, 0)
+
+[node name="TendonStation" type="Node3D" parent="." unique_id=1303596110]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 2.2, 0, -7.1)
+script = ExtResource("13_ten")
+
+[node name="Crane" type="MujocoModel3D" parent="TendonStation" unique_id=396360883]
+model = ExtResource("16_cra")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.55, 0, 0)
+
+[node name="Pulley" type="MujocoModel3D" parent="TendonStation" unique_id=620032687]
+model = ExtResource("17_pul")
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 0.65, 0, 0)
 
 [connection signal="contact_started" from="WeldStation/Panda/Fingertip" to="WeldStation" method="_on_fingertip_contact"]

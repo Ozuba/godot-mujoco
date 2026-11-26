@@ -188,6 +188,11 @@ Array MujocoWorld::get_contact_pairs() const {
 	return s ? s->get_contact_pairs() : Array();
 }
 
+Dictionary MujocoWorld::cast_ray(const Vector3 &p_from, const Vector3 &p_to, bool p_include_static, const Ref<MujocoBody> &p_exclude, int p_groups) {
+	MujocoWorldState *s = _state();
+	return s ? s->cast_ray(p_from, p_to, p_include_static, p_exclude, p_groups) : Dictionary();
+}
+
 void MujocoWorld::set_debug_draw(int p_flags) {
 	debug_draw = p_flags;
 	if (MujocoWorldState *s = _state()) {
@@ -321,6 +326,7 @@ void MujocoWorld::_bind_methods() {
 	BIND_PROP(mirror_pool, DICTIONARY, PROPERTY_HINT_NONE, "")
 	BIND_PROP(background_recompile, BOOL, PROPERTY_HINT_NONE, "")
 	ClassDB::bind_method(D_METHOD("get_contact_pairs"), &MujocoWorld::get_contact_pairs);
+	ClassDB::bind_method(D_METHOD("cast_ray", "from", "to", "include_static", "exclude", "groups"), &MujocoWorld::cast_ray, DEFVAL(true), DEFVAL(Ref<MujocoBody>()), DEFVAL(0x3f));
 	ClassDB::bind_method(D_METHOD("set_debug_draw", "flags"), &MujocoWorld::set_debug_draw);
 	ClassDB::bind_method(D_METHOD("get_debug_draw"), &MujocoWorld::get_debug_draw);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "debug_draw", PROPERTY_HINT_FLAGS, "Geoms,Collision Geoms,Contacts,Contact Forces,Centers of Mass,Joint Axes,Interaction Volumes,Adopted Bodies,Body Frames,Sites"), "set_debug_draw", "get_debug_draw");

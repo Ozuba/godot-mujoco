@@ -313,9 +313,9 @@ static std::vector<RuntimeAttr> make_table() {
 		{ mjOBJ_ACTUATOR, "actuator", "kv", Variant::FLOAT, GET(-m->actuator_biasprm[mjNBIAS * id + 2]),
 				SET(double x = v; m->actuator_biasprm[mjNBIAS * id + 2] = -x; if (m->actuator_biasprm[mjNBIAS * id + 1] == 0) { m->actuator_gainprm[mjNGAIN * id] = x; } return String();), false },
 		// sites
-		{ mjOBJ_SITE, "site", "pos", Variant::VECTOR3, GET(vec(m->site_pos + 3 * id, 3)), SET(return put(m->site_pos + 3 * id, 3, v);), false },
+		{ mjOBJ_SITE, "site", "pos", Variant::VECTOR3, GET(vec(m->site_pos + 3 * id, 3)), SET(m->site_sameframe[id] = mjSAMEFRAME_NONE; return put(m->site_pos + 3 * id, 3, v);), false },
 		{ mjOBJ_SITE, "site", "quat", Variant::QUATERNION, GET(quat_from_mj(m->site_quat + 4 * id)),
-				SET(String e = put(m->site_quat + 4 * id, 4, v, true); mju_normalize4(m->site_quat + 4 * id); return e;), false },
+				SET(m->site_sameframe[id] = mjSAMEFRAME_NONE; String e = put(m->site_quat + 4 * id, 4, v, true); mju_normalize4(m->site_quat + 4 * id); return e;), false },
 		{ mjOBJ_SITE, "site", "size", Variant::VECTOR3, GET(vec(m->site_size + 3 * id, 3)), SET(return put(m->site_size + 3 * id, 3, v);), false },
 		{ mjOBJ_SITE, "site", "rgba", Variant::COLOR, GET(color(m->site_rgba + 4 * id)), SET(return put_color(m->site_rgba + 4 * id, v);), false },
 		// tendons
@@ -363,6 +363,9 @@ void set_free_body_mass(mjModel *m, int body, int dof, double mass, const mjtNum
 	mju_copy3(m->body_inertia + 3 * body, inertia);
 	mju_copy3(m->body_ipos + 3 * body, ipos);
 	mju_copy4(m->body_iquat + 4 * body, iquat);
+	// MuJoCo takes xipos / ximat from the body frame when they coincided at compile time.
+	bool same = ipos[0] == 0 && ipos[1] == 0 && ipos[2] == 0 && iquat[0] == 1 && iquat[1] == 0 && iquat[2] == 0 && iquat[3] == 0;
+	m->body_sameframe[body] = same ? mjSAMEFRAME_BODY : mjSAMEFRAME_NONE;
 	m->body_subtreemass[body] = mass; // spares have no children
 	m->body_subtreemass[0] += mass - old_mass;
 	// dof_M0: the mass-matrix diagonal of the free joint (linear in world, angular in the body

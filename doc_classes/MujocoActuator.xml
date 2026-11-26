@@ -16,7 +16,7 @@
 			The actuator's control range ([code]x[/code] = min, [code]y[/code] = max).
 		</member>
 		<member name="force" type="float" setter="" getter="get_force">
-			The force or torque the actuator currently produces (read-only).
+			The force or torque the actuator currently produces (read-only). For an actuator with several force outputs (an SO3 transmission), the first one.
 		</member>
 	</members>
 </class>

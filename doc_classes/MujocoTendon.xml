@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="MujocoTendon" inherits="MujocoHandle" api_type="extension" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/godotengine/godot/master/doc/class.xsd">
+	<brief_description>
+		Handle to a MuJoCo tendon.
+	</brief_description>
+	<description>
+		Returned by [method MujocoModel3D.tendon]. Tendons are length elements: spatial tendons run through sites and wrap around geoms (cables, tendon-driven fingers), fixed tendons are linear combinations of joints. Spatial tendons are drawn with their [code]width[/code] and color. Their stiffness, damping and limits can be changed through [member MujocoModel3D.overrides] ([code]tendon/&lt;name&gt;/...[/code]).
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_path" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				Returns the points of a spatial tendon's path in global coordinates, including the tangent points where it wraps around geoms. Empty for fixed tendons.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="actuator_force" type="float" setter="" getter="get_actuator_force">
+			Force along the tendon from the actuators that use it as their transmission (gear times actuator force, summed), in newtons. Positive forces lengthen the tendon.
+		</member>
+		<member name="length" type="float" setter="" getter="get_length">
+			Current length (m for spatial tendons).
+		</member>
+		<member name="limit_force" type="float" setter="" getter="get_limit_force">
+			Force of the tendon's length limit constraint (0 when the limit isn't active).
+		</member>
+		<member name="limited" type="bool" setter="" getter="is_limited">
+			Whether the tendon has length limits.
+		</member>
+		<member name="limits" type="Vector2" setter="" getter="get_limits">
+			Length limits [code](min, max)[/code], or [code](0, 0)[/code] if the tendon isn't limited.
+		</member>
+		<member name="velocity" type="float" setter="" getter="get_velocity">
+			Rate of change of the length.
+		</member>
+	</members>
+</class>

@@ -35,6 +35,7 @@ void MujocoModel3D::_notification(int p_what) {
 			if (world_state) {
 				uint64_t wid = world_state->world_id;
 				world_state->remove_instance(this);
+				compile_problems.clear(); // from a world it's no longer in
 				world_state = nullptr;
 				MujocoServer::get_singleton()->release_world_if_empty(wid);
 			}
@@ -56,6 +57,7 @@ void MujocoModel3D::_on_model_changed() {
 	for (MujocoAttachment3D *a : attachments) {
 		a->notify_property_list_changed(); // their body and site lists
 	}
+	update_configuration_warnings(); // the model may compile now, or not
 }
 
 void MujocoModel3D::_validate_property(PropertyInfo &p_property) const {
@@ -176,6 +178,7 @@ Ref<MujocoSite> MujocoModel3D::site(const String &p_name) { return _handle<Mujoc
 Ref<MujocoSensor> MujocoModel3D::sensor(const String &p_name) { return _handle<MujocoSensor>(p_name, mjOBJ_SENSOR); }
 Ref<MujocoGeom> MujocoModel3D::geom(const String &p_name) { return _handle<MujocoGeom>(p_name, mjOBJ_GEOM); }
 Ref<MujocoEquality> MujocoModel3D::equality(const String &p_name) { return _handle<MujocoEquality>(p_name, mjOBJ_EQUALITY); }
+Ref<MujocoTendon> MujocoModel3D::tendon(const String &p_name) { return _handle<MujocoTendon>(p_name, mjOBJ_TENDON); }
 
 // ---------------------------------------------------------------------------------------------
 // Overrides (SPEC §5.2, §6.5)
@@ -327,16 +330,17 @@ void MujocoModel3D::_get_property_list(List<PropertyInfo> *p_list) const {
 		if (!user_name(n) || (type != mjJNT_HINGE && type != mjJNT_SLIDE)) {
 			continue;
 		}
+		// With radians_as_degrees the editor's slider works in degrees, range included: hinge limits are
+		// given in degrees (the value itself stays in radians).
 		String hint;
-		if (ref->jnt_limited[j]) {
-			hint = vformat("%s,%s,0.0001", ref->jnt_range[2 * j], ref->jnt_range[2 * j + 1]);
-		} else {
-			hint = type == mjJNT_HINGE ? String("-3.14159,3.14159,0.0001,or_less,or_greater") : String("-1,1,0.0001,or_less,or_greater");
-		}
 		if (type == mjJNT_HINGE) {
-			hint += ",radians_as_degrees";
+			if (ref->jnt_limited[j]) {
+				hint = vformat("%s,%s,0.01,radians_as_degrees", Math::rad_to_deg(ref->jnt_range[2 * j]), Math::rad_to_deg(ref->jnt_range[2 * j + 1]));
+			} else {
+				hint = "-180,180,0.01,or_less,or_greater,radians_as_degrees";
+			}
 		} else {
-			hint += ",suffix:m";
+			hint = ref->jnt_limited[j] ? vformat("%s,%s,0.0001,suffix:m", ref->jnt_range[2 * j], ref->jnt_range[2 * j + 1]) : String("-1,1,0.0001,or_less,or_greater,suffix:m");
 		}
 		p_list->push_back(PropertyInfo(Variant::FLOAT, "pose/" + String::utf8(n), PROPERTY_HINT_RANGE, hint, PROPERTY_USAGE_EDITOR));
 	}
@@ -427,12 +431,48 @@ MujocoAttachment3D *MujocoModel3D::find_attachment_to(const MujocoModel3D *p_par
 
 PackedStringArray MujocoModel3D::_get_configuration_warnings() const {
 	PackedStringArray w;
+	if (model.is_null()) {
+		w.push_back("Set a model (an imported .mjcf, .xml or .urdf file) for this node to simulate.");
+	} else if (!model->get_reference_model()) {
+		w.push_back("The model doesn't compile: " + model->get_reference_error());
+	}
+	bool attachment_missing = false;
 	if (MujocoModel3D *p = find_parent_instance()) {
 		if (!find_attachment_to(p)) {
+			attachment_missing = true;
 			w.push_back("A MujocoModel3D under another MujocoModel3D needs a MujocoAttachment3D in between (SPEC section 5.2).");
 		}
 	}
+	for (const String &p : compile_problems) {
+		if (attachment_missing && p.contains("without a MujocoAttachment3D")) {
+			continue; // said above
+		}
+		w.push_back(p);
+	}
 	return w;
+}
+
+void MujocoModel3D::collect_body_meshes(int p_world_body, Vector<Ref<Mesh>> &r_meshes, Vector<Transform3D> &r_transforms) const {
+	const mjModel *m = world_state ? world_state->m : nullptr;
+	if (!m) {
+		return;
+	}
+	for (const VisualItem &it : visual_items) {
+		int body = it.geom >= 0 && it.geom < m->ngeom ? m->geom_bodyid[it.geom] : it.body;
+		MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(it.node);
+		if (body == p_world_body && mi && mi->get_mesh().is_valid() && mi->is_inside_tree()) {
+			r_meshes.push_back(mi->get_mesh());
+			r_transforms.push_back(mi->get_global_transform());
+		}
+	}
+}
+
+void MujocoModel3D::_set_compile_problems(const PackedStringArray &p_problems) {
+	if (p_problems == compile_problems) {
+		return;
+	}
+	compile_problems = p_problems;
+	update_configuration_warnings();
 }
 
 static PackedFloat64Array gather(const mjtNum *src, const std::vector<int> &map) {
@@ -674,6 +714,7 @@ void MujocoModel3D::_unregister_attachment(MujocoAttachment3D *p_attachment) {
 
 void MujocoModel3D::_clear_visuals() {
 	visual_items.clear();
+	dynamic_visuals.clear(); // their nodes are children of visual_root
 	visuals_ref = nullptr;
 	if (visual_root) {
 		remove_child(visual_root);
@@ -769,6 +810,114 @@ void MujocoModel3D::_build_visuals(const InstanceBinding &b) {
 	}
 }
 
+void MujocoModel3D::_build_dynamic_visuals(const InstanceBinding &b) {
+	for (DynamicVisual &dv : dynamic_visuals) {
+		if (dv.node) {
+			dv.node->queue_free();
+		}
+	}
+	dynamic_visuals.clear();
+	if (!visual_root || !world_state || !world_state->m) {
+		return;
+	}
+	const mjModel *m = world_state->m;
+	int me = world_state->binding_index_for(this);
+	auto owned = [&](int body) { return body > 0 && body < (int)world_state->body_owner.size() && world_state->body_owner[body] == me; };
+	auto visible = [&](int group, int matid, const float *rgba) {
+		float alpha = matid >= 0 ? m->mat_rgba[4 * matid + 3] : rgba[3];
+		return group >= 0 && group <= 30 && (visual_groups & (1 << group)) && alpha > 0.0f;
+	};
+	auto add = [&](int kind, int id, int matid, const float *rgba, bool double_sided) {
+		DynamicVisual dv;
+		dv.kind = kind;
+		dv.id = id;
+		dv.mesh.instantiate();
+		dv.node = memnew(MeshInstance3D);
+		dv.node->set_mesh(dv.mesh);
+		dv.node->set_material_override(visual_material_for(m, matid, rgba, double_sided, visual_cache));
+		dv.node->set_as_top_level(true); // vertices are in world coordinates
+		visual_root->add_child(dv.node);
+		dv.node->set_global_transform(Transform3D());
+		dynamic_visuals.push_back(dv);
+	};
+	// A flex belongs to the instance owning its vertex bodies (pinned vertices are on the world body).
+	for (int f = 0; f < m->nflex; f++) {
+		bool mine = false;
+		for (int v = m->flex_vertadr[f]; v < m->flex_vertadr[f] + m->flex_vertnum[f] && !mine; v++) {
+			mine = owned(m->flex_vertbodyid[v]);
+		}
+		for (int n = m->flex_nodeadr[f]; n < m->flex_nodeadr[f] + m->flex_nodenum[f] && !mine; n++) {
+			mine = owned(m->flex_nodebodyid[n]);
+		}
+		if (mine && visible(m->flex_group[f], m->flex_matid[f], m->flex_rgba + 4 * f)) {
+			add(DYNAMIC_FLEX, f, m->flex_matid[f], m->flex_rgba + 4 * f, m->flex_dim[f] == 2);
+		}
+	}
+	// Spatial tendons (fixed tendons, made of joints, have no path to draw).
+	for (int t = 0; t < m->ntendon; t++) {
+		int adr = m->tendon_adr[t];
+		if (m->tendon_num[t] == 0 || m->wrap_type[adr] == mjWRAP_JOINT) {
+			continue;
+		}
+		bool mine = false;
+		for (int w = adr; w < adr + m->tendon_num[t] && !mine; w++) {
+			int obj = m->wrap_objid[w];
+			if (m->wrap_type[w] == mjWRAP_SITE) {
+				mine = owned(m->site_bodyid[obj]);
+			} else if (m->wrap_type[w] == mjWRAP_SPHERE || m->wrap_type[w] == mjWRAP_CYLINDER) {
+				mine = owned(m->geom_bodyid[obj]);
+			}
+		}
+		if (mine && visible(m->tendon_group[t], m->tendon_matid[t], m->tendon_rgba + 4 * t)) {
+			add(DYNAMIC_TENDON, t, m->tendon_matid[t], m->tendon_rgba + 4 * t, false);
+		}
+	}
+	for (int sk = 0; sk < m->nskin; sk++) {
+		bool mine = m->skin_bonenum[sk] > 0 && owned(m->skin_bonebodyid[m->skin_boneadr[sk]]);
+		if (mine && visible(m->skin_group[sk], m->skin_matid[sk], m->skin_rgba + 4 * sk)) {
+			add(DYNAMIC_SKIN, sk, m->skin_matid[sk], m->skin_rgba + 4 * sk, false);
+		}
+	}
+}
+
+void MujocoModel3D::_update_dynamic_visuals() {
+	if (dynamic_visuals.is_empty() || !world_state || !world_state->m || !world_state->d) {
+		return;
+	}
+	const mjModel *m = world_state->m;
+	const mjData *d = world_state->d;
+	PackedVector3Array v, n;
+	PackedVector2Array uv;
+	for (DynamicVisual &dv : dynamic_visuals) {
+		bool ok = false;
+		uv.clear();
+		switch (dv.kind) {
+			case DYNAMIC_FLEX:
+				ok = flex_triangles(m, d, dv.id, v, &n);
+				break;
+			case DYNAMIC_TENDON:
+				ok = tendon_triangles(m, d, dv.id, v, n);
+				break;
+			case DYNAMIC_SKIN:
+				ok = skin_triangles(m, d, dv.id, v, n, uv);
+				break;
+		}
+		dv.mesh->clear_surfaces();
+		dv.node->set_visible(ok);
+		if (!ok) {
+			continue;
+		}
+		Array arrays;
+		arrays.resize(Mesh::ARRAY_MAX);
+		arrays[Mesh::ARRAY_VERTEX] = v;
+		arrays[Mesh::ARRAY_NORMAL] = n;
+		if (!uv.is_empty()) {
+			arrays[Mesh::ARRAY_TEX_UV] = uv;
+		}
+		dv.mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+	}
+}
+
 void MujocoModel3D::_mj_compiled(const InstanceBinding *b) {
 	if (!b) {
 		_clear_visuals();
@@ -792,6 +941,7 @@ void MujocoModel3D::_mj_compiled(const InstanceBinding *b) {
 		visuals_built_mode = visuals;
 		visuals_built_groups = visual_groups;
 	}
+	_build_dynamic_visuals(*b); // world ids of flexes, tendons and skins change with every compile
 	for (MujocoAttachment3D *a : attachments) {
 		a->_mj_compiled(b);
 	}
@@ -808,8 +958,12 @@ void MujocoModel3D::_mj_write_back(const InstanceBinding &b) {
 		}
 		it.node->set_global_transform(t * it.local);
 	}
+	_update_dynamic_visuals();
 	for (MujocoAttachment3D *a : attachments) {
 		a->_mj_write_back(b);
+	}
+	if (Engine::get_singleton()->is_editor_hint()) {
+		update_gizmos(); // joint handles follow a new pose (the editor writes back only on changes)
 	}
 }
 
@@ -839,6 +993,7 @@ void MujocoModel3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("joint", "name"), &MujocoModel3D::joint);
 	ClassDB::bind_method(D_METHOD("actuator", "name"), &MujocoModel3D::actuator);
 	ClassDB::bind_method(D_METHOD("site", "name"), &MujocoModel3D::site);
+	ClassDB::bind_method(D_METHOD("tendon", "name"), &MujocoModel3D::tendon);
 	ClassDB::bind_method(D_METHOD("sensor", "name"), &MujocoModel3D::sensor);
 	ClassDB::bind_method(D_METHOD("geom", "name"), &MujocoModel3D::geom);
 	ClassDB::bind_method(D_METHOD("equality", "name"), &MujocoModel3D::equality);

@@ -89,7 +89,7 @@ The actuator's control range (``x`` = min, ``y`` = max).
 
 - `float <https://docs.godotengine.org/en/stable/classes/class_float.html>`__ **get_force**\ (\ )
 
-The force or torque the actuator currently produces (read-only).
+The force or torque the actuator currently produces (read-only). For an actuator with several force outputs (an SO3 transmission), the first one.
 
 .. |virtual| replace:: :abbr:`virtual (This method should typically be overridden by the user to have any effect.)`
 .. |required| replace:: :abbr:`required (This method is required to be overridden when extending its base class.)`

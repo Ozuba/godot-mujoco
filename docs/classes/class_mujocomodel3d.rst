@@ -126,6 +126,8 @@ Methods
    +-------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
    | |void|                                                                                                | :ref:`teleport<class_MujocoModel3D_method_teleport>`\ (\ transform\: `Transform3D <https://docs.godotengine.org/en/stable/classes/class_transform3d.html>`__\ )                                        |
    +-------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+   | :ref:`MujocoTendon<class_MujocoTendon>`                                                               | :ref:`tendon<class_MujocoModel3D_method_tendon>`\ (\ name\: `String <https://docs.godotengine.org/en/stable/classes/class_string.html>`__\ )                                                           |
+   +-------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
 
 .. rst-class:: classref-section-separator
 
@@ -229,7 +231,7 @@ Actuator name → control, applied after :ref:`keyframe<class_MujocoModel3D_prop
 - |void| **set_initial_joint_positions**\ (\ value\: `Dictionary <https://docs.godotengine.org/en/stable/classes/class_dictionary.html>`__\ )
 - `Dictionary <https://docs.godotengine.org/en/stable/classes/class_dictionary.html>`__ **get_initial_joint_positions**\ (\ )
 
-Joint name → position, applied after :ref:`keyframe<class_MujocoModel3D_property_keyframe>` when the instance starts or resets. Edited through the ``pose/<joint>`` properties (hinge angles in degrees there, radians here).
+Joint name → position, applied after :ref:`keyframe<class_MujocoModel3D_property_keyframe>` when the instance starts or resets. Edited through the ``pose/<joint>`` properties (hinge angles in degrees there, radians here), or in the editor by dragging the joint handles of a selected instance in the 3D viewport.
 
 .. rst-class:: classref-item-separator
 
@@ -348,7 +350,7 @@ MuJoCo geom groups drawn as visuals. Menagerie models keep collision geoms in gr
 - |void| **set_visuals**\ (\ value\: `int <https://docs.godotengine.org/en/stable/classes/class_int.html>`__\ )
 - `int <https://docs.godotengine.org/en/stable/classes/class_int.html>`__ **get_visuals**\ (\ )
 
-How the model's visual geoms are drawn: as internal nodes, directly through the `RenderingServer <https://docs.godotengine.org/en/stable/classes/class_renderingserver.html>`__, or not at all (when custom meshes are placed on :ref:`MujocoAttachment3D<class_MujocoAttachment3D>`\ s).
+How the model's visual geoms are drawn: as internal nodes, directly through the `RenderingServer <https://docs.godotengine.org/en/stable/classes/class_renderingserver.html>`__, or not at all (when custom meshes are placed on :ref:`MujocoAttachment3D<class_MujocoAttachment3D>`\ s). Height fields are drawn as meshes; flexes (cloth, soft bodies, cables), spatial tendons and skins are rebuilt every tick in world coordinates. :ref:`VISUALS_SERVER<class_MujocoModel3D_constant_VISUALS_SERVER>` isn't implemented yet and draws with nodes.
 
 .. rst-class:: classref-section-separator
 
@@ -630,6 +632,18 @@ Returns the handle of the site ``name``, or ``null``. Sites are the usual way to
 |void| **teleport**\ (\ transform\: `Transform3D <https://docs.godotengine.org/en/stable/classes/class_transform3d.html>`__\ ) :ref:`🔗<class_MujocoModel3D_method_teleport>`
 
 Moves the instance to ``transform``: free root bodies get the new pose and zero velocity, welded roots move with the node. Use it instead of setting the node's transform for free-floating robots.
+
+.. rst-class:: classref-item-separator
+
+----
+
+.. _class_MujocoModel3D_method_tendon:
+
+.. rst-class:: classref-method
+
+:ref:`MujocoTendon<class_MujocoTendon>` **tendon**\ (\ name\: `String <https://docs.godotengine.org/en/stable/classes/class_string.html>`__\ ) :ref:`🔗<class_MujocoModel3D_method_tendon>`
+
+Returns the handle of the tendon ``name`` of this instance (see :ref:`MujocoTendon<class_MujocoTendon>`).
 
 .. |virtual| replace:: :abbr:`virtual (This method should typically be overridden by the user to have any effect.)`
 .. |required| replace:: :abbr:`required (This method is required to be overridden when extending its base class.)`

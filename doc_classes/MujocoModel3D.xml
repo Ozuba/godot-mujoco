@@ -177,13 +177,20 @@
 				Moves the instance to [param transform]: free root bodies get the new pose and zero velocity, welded roots move with the node. Use it instead of setting the node's transform for free-floating robots.
 			</description>
 		</method>
+		<method name="tendon">
+			<return type="MujocoTendon" />
+			<param index="0" name="name" type="String" />
+			<description>
+				Returns the handle of the tendon [param name] of this instance (see [MujocoTendon]).
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="initial_controls" type="Dictionary" setter="set_initial_controls" getter="get_initial_controls" default="{}">
 			Actuator name → control, applied after [member keyframe] when the instance starts or resets. Edited through the [code]control/&lt;actuator&gt;[/code] properties.
 		</member>
 		<member name="initial_joint_positions" type="Dictionary" setter="set_initial_joint_positions" getter="get_initial_joint_positions" default="{}">
-			Joint name → position, applied after [member keyframe] when the instance starts or resets. Edited through the [code]pose/&lt;joint&gt;[/code] properties (hinge angles in degrees there, radians here).
+			Joint name → position, applied after [member keyframe] when the instance starts or resets. Edited through the [code]pose/&lt;joint&gt;[/code] properties (hinge angles in degrees there, radians here), or in the editor by dragging the joint handles of a selected instance in the 3D viewport.
 		</member>
 		<member name="interaction_radius" type="float" setter="set_interaction_radius" getter="get_interaction_radius" default="0.0">
 			Distance around the robot's collision bodies inside which Godot [RigidBody3D]s are adopted: MuJoCo simulates them with exact contacts and friction, which grasping and pushing need. [code]0[/code] disables adoption for this instance. A few centimetres is usually enough. See [member MujocoWorld.adoptable_layers].
@@ -204,7 +211,7 @@
 			MuJoCo geom groups drawn as visuals. Menagerie models keep collision geoms in group 3, which isn't drawn by default. Groups don't affect physics.
 		</member>
 		<member name="visuals" type="int" setter="set_visuals" getter="get_visuals" default="0">
-			How the model's visual geoms are drawn: as internal nodes, directly through the [RenderingServer], or not at all (when custom meshes are placed on [MujocoAttachment3D]s).
+			How the model's visual geoms are drawn: as internal nodes, directly through the [RenderingServer], or not at all (when custom meshes are placed on [MujocoAttachment3D]s). Height fields are drawn as meshes; flexes (cloth, soft bodies, cables), spatial tendons and skins are rebuilt every tick in world coordinates. [constant VISUALS_SERVER] isn't implemented yet and draws with nodes.
 		</member>
 	</members>
 	<constants>

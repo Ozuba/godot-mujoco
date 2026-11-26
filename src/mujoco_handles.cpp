@@ -62,6 +62,8 @@ static const std::vector<int> *ids_for(const InstanceBinding *b, mjtObj type) {
 			return &b->actuator;
 		case mjOBJ_SENSOR:
 			return &b->sensor;
+		case mjOBJ_TENDON:
+			return &b->tendon;
 		default:
 			return nullptr;
 	}
@@ -153,14 +155,31 @@ Transform3D MujocoBody::get_global_transform() const {
 
 void MujocoBody::set_global_transform(const Transform3D &p_transform) {
 	RESOLVE_W_OR();
-	r.w->begin_state_write();
+	int mocap = r.m->body_mocapid[r.id];
 	int j = _free_joint(r);
-	ERR_FAIL_COND_MSG(j < 0, vformat("MujocoBody '%s': global_transform is writable only for free bodies.", name));
+	ERR_FAIL_COND_MSG(j < 0 && mocap < 0, vformat("MujocoBody '%s': global_transform is writable only for free bodies and mocap bodies.", name));
+	r.w->begin_state_write();
 	Frame f = Frame::from_transform(p_transform);
+	if (mocap >= 0) {
+		// A mocap body of the model (D68): MuJoCo moves it to mocap_pos / mocap_quat on the next
+		// step; forward() updates its pose (and anything welded to it) right away.
+		mju_copy3(r.d->mocap_pos + 3 * mocap, f.pos);
+		mju_copy4(r.d->mocap_quat + 4 * mocap, f.quat);
+		r.w->forward();
+		return;
+	}
 	mjtNum *q = r.d->qpos + r.m->jnt_qposadr[j];
 	mju_copy3(q, f.pos);
 	mju_copy4(q + 3, f.quat);
 	r.w->forward();
+}
+
+bool MujocoBody::is_mocap() const {
+	Resolved r;
+	if (!resolve(r, false)) {
+		return false;
+	}
+	return r.m->body_mocapid[r.id] >= 0;
 }
 
 Vector3 MujocoBody::get_linear_velocity() const {
@@ -398,6 +417,8 @@ void MujocoBody::_update_contacts(MujocoWorldState *w) {
 }
 
 void MujocoBody::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("is_mocap"), &MujocoBody::is_mocap);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "mocap", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "is_mocap");
 	ClassDB::bind_method(D_METHOD("set_contact_monitor", "enabled"), &MujocoBody::set_contact_monitor);
 	ClassDB::bind_method(D_METHOD("get_contact_monitor"), &MujocoBody::get_contact_monitor);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "contact_monitor", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_contact_monitor", "get_contact_monitor");
@@ -590,7 +611,8 @@ Vector2 MujocoActuator::get_control_range() const {
 
 double MujocoActuator::get_force() const {
 	RESOLVE_OR(0.0);
-	return r.d->actuator_force[r.id];
+	// MuJoCo 4 indexes forces by output: an SO3 actuator has three, which shifts every later actuator.
+	return r.d->actuator_force[r.m->actuator_outadr[r.id]];
 }
 
 void MujocoActuator::_bind_methods() {
@@ -707,6 +729,84 @@ void MujocoGeom::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "friction", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_friction", "get_friction");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_layer", PROPERTY_HINT_LAYERS_3D_PHYSICS, "", PROPERTY_USAGE_NONE), "set_collision_layer", "get_collision_layer");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "collision_mask", PROPERTY_HINT_LAYERS_3D_PHYSICS, "", PROPERTY_USAGE_NONE), "set_collision_mask", "get_collision_mask");
+}
+
+// ---------------------------------------------------------------------------------------------
+// MujocoTendon (DECISIONS.md D69)
+
+double MujocoTendon::get_length() const {
+	RESOLVE_OR(0.0);
+	return r.d->ten_length[r.id];
+}
+
+double MujocoTendon::get_velocity() const {
+	RESOLVE_OR(0.0);
+	return r.d->ten_velocity[r.id];
+}
+
+bool MujocoTendon::is_limited() const {
+	RESOLVE_OR(false);
+	return r.m->tendon_limited[r.id];
+}
+
+Vector2 MujocoTendon::get_limits() const {
+	RESOLVE_OR(Vector2());
+	if (!r.m->tendon_limited[r.id]) {
+		return Vector2();
+	}
+	return Vector2(r.m->tendon_range[2 * r.id], r.m->tendon_range[2 * r.id + 1]);
+}
+
+double MujocoTendon::get_actuator_force() const {
+	RESOLVE_OR(0.0);
+	// Actuators with this tendon as transmission: force along the tendon = gear * actuator force.
+	double f = 0.0;
+	for (int a = 0; a < r.m->nu; a++) {
+		if (r.m->actuator_trntype[a] == mjTRN_TENDON && r.m->actuator_trnid[2 * a] == r.id) {
+			int o = r.m->actuator_outadr[a]; // per force output in MuJoCo 4
+			f += r.m->actuator_gear[6 * o] * r.d->actuator_force[o];
+		}
+	}
+	return f;
+}
+
+double MujocoTendon::get_limit_force() const {
+	RESOLVE_OR(0.0);
+	double f = 0.0;
+	for (int i = 0; i < r.d->nefc; i++) {
+		if (r.d->efc_type[i] == mjCNSTR_LIMIT_TENDON && r.d->efc_id[i] == r.id) {
+			f += r.d->efc_force[i];
+		}
+	}
+	return f;
+}
+
+PackedVector3Array MujocoTendon::get_path() const {
+	PackedVector3Array out;
+	RESOLVE_OR(out);
+	int adr = r.d->ten_wrapadr[r.id], num = r.d->ten_wrapnum[r.id];
+	for (int j = adr; j < adr + num; j++) {
+		if (r.d->wrap_obj[j] != -2) { // -2: pulley, not a point
+			out.push_back(vec_from_mj(r.d->wrap_xpos + 3 * j));
+		}
+	}
+	return out;
+}
+
+void MujocoTendon::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("get_length"), &MujocoTendon::get_length);
+	ClassDB::bind_method(D_METHOD("get_velocity"), &MujocoTendon::get_velocity);
+	ClassDB::bind_method(D_METHOD("is_limited"), &MujocoTendon::is_limited);
+	ClassDB::bind_method(D_METHOD("get_limits"), &MujocoTendon::get_limits);
+	ClassDB::bind_method(D_METHOD("get_actuator_force"), &MujocoTendon::get_actuator_force);
+	ClassDB::bind_method(D_METHOD("get_limit_force"), &MujocoTendon::get_limit_force);
+	ClassDB::bind_method(D_METHOD("get_path"), &MujocoTendon::get_path);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "length", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_length");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "velocity", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_velocity");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "limited", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "is_limited");
+	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "limits", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_limits");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "actuator_force", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_actuator_force");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "limit_force", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_limit_force");
 }
 
 // ---------------------------------------------------------------------------------------------

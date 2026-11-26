@@ -3,7 +3,7 @@
 # linear and angular momentum about the origin, computed from each engine's own state, must be
 # conserved. --mode=couple: reaction coupling resolves the contact. --mode=adopt: the body is adopted
 # by MuJoCo first and released before measuring, so its mass properties in MuJoCo are what's tested.
-# The contact starts at tick ~22. Couple mode compares at tick 42; adopt mode releases at tick 60
+# The contact starts at tick ~22. Couple mode compares two ticks after the contact ends; adopt mode releases at tick 60
 # (after the contact) and compares two ticks later. --threaded=1 too.
 extends TestCase
 
@@ -21,6 +21,8 @@ var tick := 0
 var mode := "couple"
 var P0 := Vector3()
 var L0 := Vector3()
+var last_box_v := Vector3()
+var settled := 0
 
 func _ready() -> void:
 	mode = arg("mode", "couple")
@@ -82,8 +84,15 @@ func _physics_process(_d: float) -> void:
 	if mode == "adopt" and tick == int(arg("release", "60")):
 		world.adoptable_layers = 0 # still touching the box: don't let the volume take it back
 		world.release(body)
-	# Couple: right after the contact, before Godot's own drift (see above) builds up.
-	if tick < (int(arg("release", "60")) + 2 if mode == "adopt" else 42):
+	# Couple: right after the contact, before Godot's own drift (see above) builds up: two ticks
+	# after the box's velocity stops changing. The drift then grows about 7e-5 per tick.
+	if mode == "couple":
+		var v: Vector3 = box.body("box").linear_velocity
+		settled = settled + 1 if v.length() > 0.05 and v.distance_to(last_box_v) < 1e-6 else 0
+		last_box_v = v
+		if settled < 2 and tick < 120:
+			return
+	elif tick < int(arg("release", "60")) + 2:
 		return
 	var g := _godot_momentum(st)
 	var bx := _box_momentum()
@@ -94,6 +103,6 @@ func _physics_process(_d: float) -> void:
 	var l_err := (L - L0).length() / L0.length()
 	var r := {"mode": mode, "hit": hit, "box_v": box.body("box").linear_velocity, "box_w": box.body("box").angular_velocity,
 		"linear_rel_error": p_err, "angular_rel_error": l_err, "couplings": world.get_stats()["couplings"],
-		"adoptions": world.get_stats()["adoptions"], "L0": L0, "L": L}
+		"adoptions": world.get_stats()["adoptions"], "L0": L0, "L": L, "measured_tick": tick}
 	# Godot stores velocities and the inertia in single precision.
 	finish(hit and p_err < 1e-4 and l_err < 1e-3 and (world.get_stats()["couplings"] > 0 if mode == "couple" else world.get_stats()["adoptions"] > 0), r)

@@ -7,10 +7,10 @@ minutes. It assumes the addon is installed (:doc:`installation`).
 1. Import the model
 -------------------
 
-Copy the Panda from MuJoCo Menagerie (``franka_emika_panda/``, with its
-``assets/`` folder) into your project, for example under ``res://robots/panda/``.
-Rename ``scene.xml`` to ``scene.mjcf``, or turn on
-``physics/mujoco/import_xml`` and restart the editor.
+Copy the Panda from MuJoCo Menagerie (the whole ``franka_emika_panda/``
+folder, with its ``assets/``) into your project, for example under
+``res://robots/panda/``. Nothing needs renaming: ``scene.xml``, ``panda.xml``
+and the others are imported as models.
 
 Select the file in the FileSystem dock. The Import dock shows it as a
 **MuJoCo Model (MJCF)**:
@@ -26,10 +26,11 @@ options are explained in :doc:`../tutorials/importing_models`.
 2. Place it in a scene
 ----------------------
 
-Create a 3D scene, add a **MujocoModel3D** node and drag ``scene.mjcf`` onto its
-**Model** property (or create it from code, below). The robot appears in the
-viewport in its initial pose. Set **Keyframe** to ``home``: the dropdown lists
-the model's keyframes.
+Create a 3D scene and drag ``scene.xml`` from the FileSystem dock into the 3D
+viewport: a **MujocoModel3D** named after the model appears where you drop it,
+in its initial pose. (You can also add the node yourself and drag the file onto
+its **Model** property, or create it from code, below.) Set **Keyframe** to
+``home``: the dropdown lists the model's keyframes.
 
 .. image:: ../img/editor_inspector_model3d.png
    :alt: The inspector of a MujocoModel3D: model summary, body tree, keyframe, pose sliders
@@ -38,6 +39,20 @@ the model's keyframes.
 The inspector shows a summary of the model and its body tree, and the
 **Pose** and **Control** sections have a slider per joint and actuator: drag
 them to pose the robot without running anything.
+
+You can also pose it in the viewport. With the robot selected, each joint has a
+red handle: drag it around the joint's circle (a hinge) or along its line (a
+slide). Hold Ctrl to snap to 5 degrees or 1 cm; press Escape or right-click to
+cancel; each drag is one undo step. Selecting a body or joint in the body tree
+tints that link orange in the viewport, and clicking a link in the viewport
+selects its row in the tree, which helps to tell ``link5`` from ``link6``.
+
+.. image:: ../img/editor_joint_gizmo.png
+   :alt: A selected Panda in the editor: joint handles and circles, and link4 highlighted from the body tree
+   :width: 560
+
+If something is wrong with the model or its overrides, the node shows a warning
+icon in the Scene dock; hover it to read MuJoCo's message.
 
 .. image:: ../img/editor_scene_tree.png
    :alt: A scene with a MujocoWorld, robots, an attachment and a MujocoPerturber
@@ -92,7 +107,7 @@ The same in code
 .. code-block:: gdscript
 
    var arm := MujocoModel3D.new()
-   arm.model = load("res://robots/panda/scene.mjcf")
+   arm.model = load("res://robots/panda/scene.xml")
    arm.keyframe = "home"
    add_child(arm)
 

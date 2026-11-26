@@ -12,7 +12,7 @@ MujocoHandle
 
 **Inherits:** `RefCounted <https://docs.godotengine.org/en/stable/classes/class_refcounted.html>`__
 
-**Inherited By:** :ref:`MujocoActuator<class_MujocoActuator>`, :ref:`MujocoBody<class_MujocoBody>`, :ref:`MujocoEquality<class_MujocoEquality>`, :ref:`MujocoGeom<class_MujocoGeom>`, :ref:`MujocoJoint<class_MujocoJoint>`, :ref:`MujocoSensor<class_MujocoSensor>`, :ref:`MujocoSite<class_MujocoSite>`
+**Inherited By:** :ref:`MujocoActuator<class_MujocoActuator>`, :ref:`MujocoBody<class_MujocoBody>`, :ref:`MujocoEquality<class_MujocoEquality>`, :ref:`MujocoGeom<class_MujocoGeom>`, :ref:`MujocoJoint<class_MujocoJoint>`, :ref:`MujocoSensor<class_MujocoSensor>`, :ref:`MujocoSite<class_MujocoSite>`, :ref:`MujocoTendon<class_MujocoTendon>`
 
 Base class of handles to elements of a running MuJoCo model.
 

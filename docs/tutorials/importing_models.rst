@@ -19,14 +19,29 @@ Supported formats
      - MuJoCo's native format. Includes, meshes and textures resolve relative
        to the file, as in MuJoCo.
    * - ``.xml``
-     - Imported only when the Project Setting ``physics/mujoco/import_xml`` is
-       on, and only files whose root element is ``<mujoco>``. Changing the
-       setting needs an editor restart.
+     - How MJCF is usually distributed. Decided by the root element:
+       ``<mujoco>`` is imported as MJCF, ``<robot>`` as URDF. Other XML files
+       (ROS ``package.xml``, configuration files) and fragments that another
+       model includes but that aren't models on their own (a skybox, a body
+       that needs the includer's defaults) are left as plain files: the Output
+       panel lists them, and the Import dock's **Import As** imports one
+       anyway. To keep the importer away from ``.xml`` entirely, turn off the
+       Project Setting ``physics/mujoco/import_xml`` and restart the editor.
    * - ``.urdf``
-     - Read with MuJoCo's URDF reader. ``package://`` paths resolve against the
-       ``package_roots`` import option. xacro must be expanded beforehand.
+     - Read with MuJoCo's URDF reader. ``package://`` paths are found in the
+       project: a folder above the URDF named like the package, a folder of
+       that name next to one, or a folder whose ``package.xml`` names it. The
+       ``package_roots`` import option adds other places. xacro files must be
+       expanded beforehand (``xacro robot.urdf.xacro > robot.urdf``).
 
-MuJoCo reads STL, OBJ and MSH meshes. Meshes in other formats (Collada
+Downloaded folders import as they are: copy the whole folder (with its
+``assets/`` or ``meshes/``) into the project. Model files that were in the
+project before the addon was installed are imported when the editor next
+starts.
+
+MuJoCo reads STL (binary; ASCII STL files are converted at import), OBJ and
+MSH meshes. File names that differ from a model's references only in case
+(``Link.STL`` for ``link.stl``, common in models made on Windows) are matched. Meshes in other formats (Collada
 ``.dae``, glTF), which many URDFs use, are converted with Godot's own importers
 at import time, so they must be inside the project.
 

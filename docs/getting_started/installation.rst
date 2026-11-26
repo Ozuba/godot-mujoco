@@ -34,10 +34,13 @@ GDExtension: there is no plugin to enable in Project Settings.
 
 .. note::
 
-   Godot discovers new extensions during a project's first filesystem scan, so
-   model files (``.mjcf``, ``.urdf``) are imported from the **next** scan on.
-   After installing, restart the editor once. In scripts and CI, run the import
-   twice: ``godot --headless --path my_project --import``.
+   Godot discovers new extensions during a project's first filesystem scan,
+   before the addon's importers exist. In the editor that's handled for you:
+   model files already in the project are imported as soon as the scan ends.
+   In scripts and CI, run the import twice:
+   ``godot --headless --path my_project --import``. On a brand-new project the
+   first pass may end with a crash in Godot itself after its work is done
+   (Godot 4.7.1); the second pass imports the models.
 
 Building from source
 --------------------
@@ -78,14 +81,13 @@ Pinned dependencies:
 Getting robot models
 --------------------
 
-MuJoCo Menagerie is the best source of ready-to-use robots. Its entry files are
-``.xml``; Godot only hands ``.xml`` files to the MuJoCo importer when the
-Project Setting ``physics/mujoco/import_xml`` is on (it's off by default so
-unrelated XML files aren't claimed). Either turn it on and restart the editor,
-or rename the entry file to ``.mjcf`` (included files keep their names).
+MuJoCo Menagerie is the best source of ready-to-use robots. Copy a robot's
+folder into your project as downloaded: its ``.xml`` files are imported as
+models, and XML files that aren't models are left alone.
 
-URDF files work too; ``package://`` paths resolve against the Project Setting
-``physics/mujoco/package_roots``. See :doc:`../tutorials/importing_models`.
+URDF robot descriptions work too: copy the ROS package folder (with its
+``package.xml`` and meshes), and ``package://`` paths are found in it. See
+:doc:`../tutorials/importing_models`.
 
 Running the demo
 ----------------

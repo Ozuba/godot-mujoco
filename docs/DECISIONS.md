@@ -137,7 +137,7 @@ That's exact whether or not MuJoCo ends up fusing the body.
 - The importers run after Godot's scene importers (`import_order` 200, scenes are 100), so the scenes
   exist when a model is imported.
 
-### D18. `.xml` files that aren't MuJoCo models (§5.1)
+### D18. `.xml` files that aren't MuJoCo models (§5.1) (replaced by D77)
 With `import_xml` on, the MJCF importer claims every `.xml` file. Godot's import plugins can't decline a file,
 so an XML file whose root isn't `<mujoco>` fails its import with "not a MuJoCo file; skipped". Such files are
 still in the project, but they have no imported resource. Projects with other XML files should name models
@@ -567,7 +567,7 @@ spatial tendon, against the same models in standalone MuJoCo 4.0.1.
   setting, so one soft body means `integrator = Euler` for every instance in the `World3D`; the compile error now
   says so. `<composite>` is gone in 4.0 (cables are 1D flexcomps), and no engine plugins are shipped.
 - **Not yet supported:** flexes and tendons have no visuals (nothing draws them), Godot physics doesn't see flexes
-  (no proxies), and debug draw doesn't draw them. Mirrors are geoms, so moving Godot bodies do push flexes in MuJoCo.
+  (no proxies), and debug draw doesn't draw them. Visuals and flex proxies came in D67. Mirrors are geoms, so moving Godot bodies do push flexes in MuJoCo.
 
 ### D51. Release library and CI
 - **Both libraries are built** (`tools/build.sh`): `template_debug` in `build/` and `template_release` in
@@ -847,3 +847,257 @@ rolling 0.001 / 0.999; a coupled Godot ball spinning on a MuJoCo slab 0.000 / 1.
 A bouncy floor (priority 1) with metadata leaves 0.002, and invalid metadata behaves like none (0.999) with
 warnings. Adopted bodies are frozen, so their spin is measured from their physics-server transform; an earlier
 version of the test estimated spin from node orientation and read 4× the real rate.
+
+### D66. Planes and height fields of models in Godot physics (§7.2)
+Proxies skipped plane and height-field geoms ("planes and height fields only occur in shared geometry"), which
+stopped being true with D55: a Menagerie `scene.xml` floor or an MJCF terrain held MuJoCo bodies while Godot bodies
+fell through it and raycasts missed it.
+- **Planes** become `WorldBoundaryShape3D`s. MuJoCo collides planes as infinite whatever their `size` (the size only
+  sets how they're drawn), so a model's floor is an infinite floor for Godot bodies too, at the instance's height.
+  Models that should not have one turn its collision off, as the demo does for the humanoid's floor
+  (`geom/floor/contype` and `conaffinity` overrides).
+- **Height fields** become triangle meshes of their top surface (two triangles per cell, split along the
+  (row, col)-(row+1, col+1) diagonal), from `hfield_faces()`, shared with the visuals and debug draw. A
+  `HeightMapShape3D` has unit spacing and needs a non-uniform scale for MuJoCo's cell size, which the engines
+  don't handle alike.
+- **Static proxy bodies:** a proxy holding a plane or a height field is `BODY_MODE_STATIC`. MuJoCo only allows
+  them on static bodies (which move only when a welded instance is teleported), and the engines restrict world
+  boundaries and triangle meshes on moving bodies.
+`tests/features --case=floor` (Godot Physics and Jolt): a Godot ball rests on an MJCF plane at 0.5 m and on a
+height-field plateau at 1.3 m, and a Godot raycast hits the plateau at 1.300 m reporting the instance. Godot
+Physics allows 0.01 m of penetration by default, and Jolt rests spheres 0.02 m into any Godot triangle mesh
+(measured with a plain `ConcavePolygonShape3D` of the same plateau), so the balls rest that much lower.
+
+### D67. Deforming visuals and flex proxies (§7.2, §8)
+D50 left flexes, tendons and skins undrawn and flexes invisible to Godot physics; height fields weren't drawn either.
+- **Height fields** are drawn as indexed grid meshes (normals from central differences, UVs over the grid), cached
+  on the model like mesh assets.
+- **Flexes, spatial tendons and skins** are one internal `MeshInstance3D` each, top-level at the origin, whose
+  `ArrayMesh` is rebuilt every tick from `mjData` in world coordinates: flexes from `flexvert_xpos` (dim 2: the
+  elements, both-sided; dim 3: the boundary shell; dim 1: tubes of `flex_radius` along the elements), tendons as
+  tubes of `tendon_width` between `wrap_xpos` points (pulleys split branches; fixed tendons have no path and
+  aren't drawn), skins blended from their bones as MuJoCo's `mjv_updateSkin` does (bind pose inverse, then the
+  body's pose, weighted, inflated along vertex normals). Colors and materials come from `flex_rgba` /
+  `tendon_rgba` / `skin_rgba` or the material; groups and zero alpha hide them as for geoms.
+- **Ownership:** a flex belongs to the instance owning its vertex (or node) bodies, a tendon to the owner of its
+  sites or wrapping geoms, a skin to the owner of its bones. Unnamed elements work; these items are rebuilt on
+  every compile because world ids change.
+- **Flex proxies:** each flex that collides (`contype` or `conaffinity`) gets a kinematic proxy with its surface
+  as a triangle mesh (cloth both-sided), replaced every tick with `shape_set_data`. Godot bodies collide with a
+  moving, infinitely heavy surface; queries report the instance. Coupled bodies have collision exceptions with every
+  proxy, as before, and meet the flex in MuJoCo.
+- **Cost:** rebuilding the meshes is linear in vertices and wasn't measured separately. The proxy's triangle
+  mesh is also rebuilt by the physics engine every tick, likely the larger cost for big flexes;
+  `proxies = false` or `contype = 0` on the flex avoids it.
+`tests/features --case=visuals` (Godot Physics and Jolt, threaded too): the cloth's mesh falls from 0.57 m to
+0.005 m and lies flat; a Godot raycast hits the cloth at 0.005 m and reports its instance; a skin bound to a
+hanging bob is drawn around it; the rope tendon is drawn between its sites; the height field's mesh has its 3 x 3
+vertices.
+
+### D68. Mocap bodies of models
+Mocap bodies (`mocap="true"`) are MuJoCo's kinematic targets for teleoperation and IK, and couldn't be moved:
+`MujocoBody.global_transform` was writable only for free bodies.
+- **Writes:** for a mocap body it writes `mocap_pos` / `mocap_quat` and runs `forward()`, so the body (and
+  anything welded to it) is at the new pose immediately; inside a controller it writes the stepping data. In
+  threaded mode the write goes through `begin_state_write()` like other state writes. `MujocoBody.mocap` tells
+  which bodies are mocap.
+- **Recompiles:** the poses of an instance's mocap bodies are carried over, like `qpos`, so a target driven from a
+  script doesn't jump back to its initial pose when a background recompile swaps in. `save_state` already
+  included them (`mjSTATE_INTEGRATION`).
+`tests/features --case=mocap` (threaded and Jolt too): a write puts the body at the goal pose immediately (error 0),
+it stays there, its proxy follows (a Godot ray hits its top at 2.100 m), and it keeps the pose through a recompile.
+
+### D69. Tendon handle, and actuator forces per output
+- **`MujocoTendon`** (`MujocoModel3D.tendon(name)`): `length`, `velocity`, `limited`, `limits`,
+  `actuator_force` (gear times the force of each actuator with this tendon as transmission, summed),
+  `limit_force` (the tendon limit's constraint force, from `efc_force`) and `get_path()`. Unnamed tendons have
+  no handle, as for other elements.
+- **Bug fixed:** MuJoCo 4 indexes `actuator_force`, `actuator_gear` and the other transmission arrays by force
+  output, not by actuator: an SO3 transmission has three outputs and shifts every later actuator.
+  `MujocoActuator.force` read `actuator_force[id]`, wrong for any actuator after an SO3 one; it now reads
+  `actuator_force[actuator_outadr[id]]` (the first output for SO3).
+`tests/features --case=tendon` (threaded too): a slider hangs from a spatial tendon at its 0.6 m limit; the length
+equals the distance between its sites to 1e-6, the limit force is 11.8 N (weight plus the motor), a motor with gear
+2 and control 1 gives 2.0 N along the tendon, and the path has its 2 points.
+
+### D70. Exact ray queries (§5.5)
+Godot's raycasts hit the proxies, which approximate meshes by convex hulls and know nothing of `geom_group`.
+`MujocoWorld.cast_ray(from, to, include_static, exclude, groups)` wraps `mj_ray` on the latest state: position,
+normal, distance, and the collider (instance, or the Godot body behind shared static geometry, a mirror, an adopted
+or a coupled body), with body and geom handles for an instance's named elements. Like MuJoCo, it skips geoms with
+zero alpha, a documented MuJoCo rule. `tests/features --case=ray` (threaded and Jolt too): hits the box top at
+0.200 m with its body and geom handles and an upward normal; excluding the box reaches the floor (no body
+handle, the model's static geom); without static geoms nothing; a short ray nothing; a shared Godot box reports its
+`StaticBody3D`; a transparent geom is skipped.
+
+### D71. Debug draw of meshes, height fields and joint limits (§5.5, §9.1)
+D41 drew meshes and height fields as their bounding boxes and left out limit arcs.
+- **Meshes** are drawn as their unique edges: collision meshes as their convex hull from `mesh_graph` (the shape
+  MuJoCo collides with), visual meshes as their faces. The edge lists are cached per mesh until the next compile.
+- **Height fields** as a grid through every vertex along at most about 48 rows and 48 columns.
+- **Joint limits** with `DEBUG_JOINT_AXES`: for a limited hinge, an arc of radius 5 cm from the lower to the upper
+  limit with spokes at both ends and a white spoke at the current angle (the reference direction is fixed in the
+  child body, so the arc stays put while the joint moves); for a limited slide, the travel along the axis with end
+  ticks and a tick at the current position.
+`tests/features --case=debug`: a tetrahedron draws its 6 hull edges (its bounding box would be 12), a 3 x 3 height
+field 12 segments, a hinge with a ±90° range and a slide 21 lines.
+
+### D72. Geom poses written at runtime were ignored for geoms compiled at their body's frame
+Seen in the demo as Panda fingers sinking several millimetres into a held 3 cm cube, while MuJoCo's contacts were
+under 1.1 mm deep. Debug draw showed the adopted spare (green) rotated against the rendered box.
+- **Cause:** MuJoCo flags geoms that coincide with their body's frame at compile time (`geom_sameframe`) and then
+  takes their pose from the body, skipping `geom_pos` / `geom_quat`. Pool spares are compiled with their geom at
+  the body origin, and adoption and coupling place the geom inside the spare at runtime (`place_slot_geom`):
+  relative to the spare, whose frame is the Godot body's principal frame `P`. With the flag still set the geom took
+  the spare's frame, rotated by `P` from the Godot body. For a cube `P` is arbitrary (isotropic inertia), and here
+  it was 45° about the grip axis; boxes whose principal axes are their own axes weren't affected.
+- **Fix:** every runtime write of a local pose clears the flag: spare geoms (adoption, coupling, the adoption
+  carry across recompiles), static geoms and sites of a moved welded instance, `site/<name>/pos` and `quat`
+  overrides; `set_free_body_mass` sets `body_sameframe` from the inertial frame it writes. Only the spare case
+  was shown to be wrong; the others are the same rule applied where poses are written.
+`tests/features --case=frames` (threaded too): rays at the spares' geom group find MuJoCo's surface of an adopted
+rotated cube within 1e-7 m of the Godot box's faces (2.0 cm off without the fix) and of a 0.1 x 0.2 x 0.3 box;
+a moved instance's static slab is hit at its new height. In the grasp cycle the rendered overlap of fingertip and
+box fell from 2.4 to 4.6 mm to 0.3 to 1.0 mm, the contact depth.
+- **Exposed: threaded coupling lost impulses at a recompile.** With the L-shaped body's geoms now where they
+  belong, its contact in `tests/momentum` coincided with the background recompile that swaps in its exact
+  coupling slot. Threaded, the finished step's coupling impulses are applied at the next tick, which ran on the
+  new model after `_uncouple_all()`: they were dropped, and momentum was off by 13 to 49 % depending on when the
+  compile finished. The swap now applies them before uncoupling (`_couple_end`): linear error 6e-8 in every run.
+- **`tests/momentum` couple mode** measured at tick 42, 16 ticks after the contact, where Godot's integration
+  of the freely spinning body (no gyroscopic terms) had added about 1.2e-3 of angular error, more than before
+  because the correct geometry spins it a little faster. It now measures two ticks after the box's velocity stops
+  changing: angular error 1.5e-4 (threaded 2.6e-4), growing about 7e-5 per tick afterwards.
+
+### D73. Debug draw of flexes
+Each flex vertex (or node) is its own MuJoCo body, with three slide joints when it moves freely. With joint axes
+on, debug draw put a cross on every cloth vertex, and the jelly's joints floated in the air: a slide joint's
+anchor stays where the vertex started (MuJoCo's `xanchor` doesn't follow the joint's own translation).
+- **Flex vertex and node bodies are skipped** by the per-body drawings (body frames, centers of mass) and their
+  joints by the joint axes and limits.
+- **Flexes draw as their edges** (`flex_edge`, local vertex ids, from `flexvert_xpos`), with the collision color
+  when the flex collides and the geom color otherwise, under the same flags as geoms.
+`tests/features --case=debug`: a pinned 3 x 3 and a free 2 x 2 cloth with collision geoms, joint axes and body
+frames on draw 21 lines, their 16 + 5 edges (the old drawing gave 24 lines of joints and frames and no edges).
+
+### D74. Godot bodies against flexes: coupling
+Thrown Godot balls went through the demo's cloth while pushing it. Coupling (D53) only looked near bodies with
+collision geoms, and flex vertex bodies have none, so a ball near a cloth was only mirrored: MuJoCo saw it as
+immovable and the cloth gave way, Godot saw the cloth's proxy as immovable but the proxy followed the yielding cloth.
+- **Coupling near flexes:** every flex that collides adds its vertices' bounding sphere (plus its radius) to the
+  spheres that decide coupling. A coupled ball meets the flex in MuJoCo with its own mass.
+- **Flex contacts count as touched:** a contact whose other side is a flex (`geom` -1, `flex` >= 0) marks the
+  spare as touched, so its impulse goes back to Godot.
+- **Threaded coupling against a flex places the body where the spare ended.** The impulse arrives a tick late,
+  after Godot moved the body freely for that tick, so against a yielding surface the body ran a tick deeper every
+  tick and broke through. When the spare touched a flex, the body is now put at the spare's end pose (both
+  describe the same moment), and the torque impulse keeps its angular momentum about the origin at its value
+  before the move plus dL (moving a body changes c x p, which no impulse caused). Only for flex contacts: done
+  for every contact, it overrode Godot's own contacts of the tick, and a coupled wedge resting on a Godot floor
+  was disturbed in 2 of 3 threaded runs of `tests/shapes`.
+- **Fast balls can still tear through**, as in MuJoCo itself: the same 0.3 kg, 9 cm ball thrown at 9 m/s goes
+  through the demo cloth with soft edges (`solref` 0.03) in standalone MuJoCo too, reaching the same depth as
+  the coupled Godot ball. The demo's hammock now uses `solref` 0.015: 7 of 10 throws at 9 m/s from different
+  directions are caught (1 of 10 before), and it still sags about 0.1 m under a ball.
+`tests/features --case=cloth` (threaded too): a Godot ball dropped from 1.5 m and one thrown at 6 m/s rest in a
+pinned cloth at 0.69 m; before, both ended on the floor.
+- **Demo coupling pool:** with throws at the cloth coupling too, the demo's default pool (4 sphere spares) ran
+  out while ball-rain balls lay around the Go2; a ball arriving then is a massless mirror to MuJoCo (immovable)
+  and, in one deterministic run, knocked the Go2 over. The demo's world now has 24 sphere and 8 box coupling
+  spares; the pool warning is gone and the Go2 stands.
+
+
+### D75. Editor: compile problems on the node, models dropped into the viewport
+- **Configuration warnings.** Compile problems went only to the Output panel, mixed with everything else. Each
+  instance now keeps the problems of the world's last compile that concern it, shown as the node's configuration
+  warning (the icon in the Scene dock): unknown override keys, a missing attachment, a failed parent, an instance
+  left out because it doesn't compile with the world's options, and, when the world as a whole doesn't compile,
+  MuJoCo's message on every instance. They're collected per binding on the compile worker (the main thread only
+  reads them after the job), and per node for instances left out while planning. A node without a model, or
+  with a model that doesn't compile, says so too. They're still printed as before.
+- **Dropping a model file into the 3D viewport creates a `MujocoModel3D` there**, as Godot does for scenes and
+  meshes: on the surface under the pointer (a physics ray), else on the ground plane within 50 m, else 5 m in
+  front of the camera; parented as the viewport parents scenes (the selected node's parent, Shift: the selected
+  node, Alt: the root); named after the file, or its folder for Menagerie's `scene.xml`; one undoable action that
+  selects the new nodes. Several files go side by side.
+- **How:** the viewport's drop handling is private and accepts only scenes, meshes, materials, textures and
+  audio. The plugin puts a transparent Control under each 3D viewport's own controls (inside its input "surface",
+  below the menus). It ignores the mouse except between `NOTIFICATION_DRAG_BEGIN` and `NOTIFICATION_DRAG_END` of
+  a drag whose files are all MuJoCo models, so the viewport's own input, and every other drag, are untouched.
+  It relies on the viewport's layout (a `SubViewportContainer` and a sibling `Control`); if a Godot version
+  changes it, the drop is unavailable (a verbose message) and nothing else breaks.
+The editor test drags the Panda's file onto the viewport with Godot's own drag and drop (`force_drag` and a
+release over the viewport), and checks the node, its owner, its selection, the world's instance count, undo, and
+that a scene drag leaves the overlay off.
+
+### D76. Editor: joint gizmo and body highlight
+- **Posing by dragging.** A selected `MujocoModel3D` shows a handle per named hinge and slide joint: on a circle
+  around a hinge's axis (with its range as an arc), and on a slide's line of travel (with its range). Dragging
+  writes `initial_joint_positions`, as the `pose/<joint>` sliders do: applied at once without recompiling, one
+  undo step per drag, Escape or a right click cancels, Ctrl snaps to 5 degrees or 1 cm, limits clamp. A hinge's angle is the
+  pointer's angle on the joint's plane, unwrapped, relative to where the drag began (so a drag past +-180 degrees
+  keeps going); a slide's is the point of its line nearest the pointer ray. A joint's own motion doesn't move its
+  anchor or axis, so the drag geometry stays fixed. Joints of flex vertices are left out (a cloth has hundreds),
+  and so are unnamed joints (the pose keys are names).
+- **Highlight.** Selecting a body or joint in the inspector's body tree tints that body (a translucent overlay of
+  its visual meshes, seen through the rest of the robot; its geoms' wireframe when the node has no generated
+  visuals) and draws the joint in another color, also when the node isn't selected. Clicking a body of the
+  selected node in the viewport (MuJoCo's `mj_ray` against all its geoms) highlights it and selects its row; the
+  click goes on to the viewport, so selection works as before, and clicks on handles are left to them.
+- **Picking the node.** The generated visuals are internal nodes without gizmos, so clicking a robot in the viewport
+  never selected it. The gizmo now adds a collision box per geom (its oriented bounding box, `geom_aabb`), cheap
+  enough to rebuild on every pose change, so clicking the robot selects its `MujocoModel3D`.
+- The handle circle's radius is a tenth of the model's extent (3 cm to 40 cm).
+- **Pose slider ranges were wrong for hinges** (found through the gizmo): with `radians_as_degrees`, Godot's
+  slider works in degrees, range included, but the range was given in radians, so the Panda's joint3 slider
+  spanned -2.9 to 2.9 degrees instead of -166 to 166. A joint dragged past that showed the clamped end, and
+  touching the slider would have set the joint to a few degrees. Hinge limits are now converted to degrees
+  (unlimited hinges -180 to 180, beyond allowed). The editor test checks that the open inspector's slider
+  follows a drag.
+The editor test zooms onto the Panda, drags the handle farthest from the others with mouse events through the
+viewport, and checks the joint, the stored pose, the handle's motion and undo; clicks a link and checks the
+highlight against `MujocoWorld.cast_ray` along the same camera ray, that the robot stays selected, and that the
+inspector's row is selected; and selects a joint row and checks the highlight.
+
+### D77. Downloaded models import as they are (replaces the opt-in of D18)
+MuJoCo models are distributed as `.xml` (Menagerie, dm_control, robot vendors), and the old default (only
+`.mjcf`, `.xml` behind `import_xml`) made every download start with renaming files or changing a setting and
+restarting. The goal: copy a downloaded folder into the project, and the models in it are ready.
+- **`.xml` is decided by its root element**, and `import_xml` is on by default (it stays as an opt-out):
+  `<mujoco>` is MJCF, `<robot>` is URDF (with URDF's import options), anything else isn't a model.
+- **Files that aren't models step aside quietly.** Godot's importers can't decline a file, and a failed import
+  is a red error and a broken file in the dock. Instead the importer saves a placeholder for this pass and,
+  when the pass is over (`EditorFileSystem.resources_reimported`), sets the file's `.import` to Godot's `skip`
+  importer, exactly what the Import dock's "Skip" writes, and refreshes it: it stays a plain text file. One
+  Output line lists them with the reason. That covers ROS `package.xml` (every URDF package has one),
+  `<mujocoinclude>`, unrelated XML, and **fragments**: `<mujoco>` files that another MJCF file in the same or
+  parent folder tree includes and that either don't compile alone (a body using the includer's default class)
+  or compile to nothing (no bodies, geoms or flexes: a skybox, a materials file). Files that are included and
+  are complete models (Menagerie's `panda.xml`) are imported. A broken model nobody includes still fails
+  loudly. `skip` is sticky: to import such a file later, pick an importer in the Import dock.
+- **`package://` without configuration.** When no package root contains the package, it's looked for in the
+  project, walking up from the URDF: a folder named like the package, a folder of that name next to one, or a
+  folder whose `package.xml` names it. That's how robot description packages and their repositories are laid
+  out. `package_roots` still adds places, and wins.
+- **ASCII STL** is converted to binary at import (MuJoCo reads binary STL only and fails with "number of faces
+  should be between 1 and 200000"); many ROS packages ship ASCII STL. A binary STL may also begin with
+  "solid", so a file counts as ASCII only if its size doesn't match the binary triangle count.
+- **File names that differ only in case** are matched (models made on Windows reference `Link.STL` for
+  `link.stl`), for mesh, texture and package paths.
+- **Model files already in the project** when the importers appear (the addon just installed, a new project's
+  first start, `import_xml` turned on) are known to Godot as plain files (`.xml` is a text-file extension) or
+  not at all (`.urdf` had no importer when the directory was scanned), and Godot doesn't look at unchanged
+  files again. After the editor's scan, the plugin looks on disk for `.mjcf`, `.urdf` and `.xml` files without
+  an `.import`: those Godot lists are reimported, and if any isn't listed, one rescan is started, which imports
+  them as new files.
+- Not handled: xacro (it needs ROS's macro processor; the docs say to expand it first), and models whose files
+  are missing from the download (the Unitree A2 `qrc_map_flat.xml` references a mesh that isn't there; MuJoCo
+  itself fails on it the same way).
+- The demo's export preset now exports its two scenes and what they use, instead of every resource: with `.xml`
+  imported, any model folder dropped into the demo would otherwise go into its `.pck`. The scene filter leaves out
+  `.gdextension` files (the exported game then knows no MuJoCo classes), so the preset includes `*.gdextension`.
+`tests/run_all.py` "Downloaded models import as they are" builds a fresh project with the Menagerie Panda as
+`.xml`, a dm_control-style model with two include fragments, a ROS package (package.xml, `package://` meshes, an
+ASCII STL referenced in other case, no package roots), the same URDF as `.xml`, and an unrelated XML file, opens
+it in the editor once, and checks each file's importer, that the four models load and simulate, and that no
+import error is printed.

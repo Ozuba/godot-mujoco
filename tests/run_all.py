@@ -67,6 +67,96 @@ def run_test(name, extra=(), override=None, display=False):
     return r
 
 
+def downloads_test(work):
+    """D77: models dropped into a project as downloaded (.xml MJCF, URDF packages) import as they are."""
+    proj = os.path.join(work, "downloads")
+    dl = os.path.join(proj, "downloads")
+    os.makedirs(os.path.join(proj, "addons"))
+    shutil.copytree(os.path.join(ROOT, "addons", "godot_mujoco"), os.path.join(proj, "addons", "godot_mujoco"))
+    with open(os.path.join(proj, "project.godot"), "w") as f:
+        f.write('config_version=5\n\n[application]\nconfig/name="downloads"\n')
+    def write(rel, text):
+        path = os.path.join(proj, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+    # Menagerie, as downloaded: .xml only.
+    src = os.path.join(PROJECT, "models", "menagerie", "franka_emika_panda")
+    panda = os.path.join(dl, "franka_emika_panda")
+    shutil.copytree(os.path.join(src, "assets"), os.path.join(panda, "assets"))
+    for n in ("scene.xml", "panda.xml", "hand.xml"):
+        shutil.copy(os.path.join(src, n), panda)
+    # dm_control style: a model and the fragments it includes.
+    write("downloads/suite/common/skybox.xml", '<mujoco>\n  <asset><texture name="sky" type="skybox" builtin="gradient" rgb1=".4 .6 .8" rgb2="0 0 0" width="32" height="32"/></asset>\n</mujoco>\n')
+    write("downloads/suite/common/arm_body.xml", '<!-- uses a class the including model defines -->\n<mujoco>\n  <worldbody><body name="arm" pos="0 0 1"><joint name="shoulder" class="arm_joint"/><geom type="capsule" size="0.05" fromto="0 0 0 0.5 0 0"/></body></worldbody>\n</mujoco>\n')
+    write("downloads/suite/reacher.xml", '<mujoco model="reacher">\n  <include file="./common/skybox.xml"/>\n  <default><default class="arm_joint"><joint type="hinge" axis="0 0 1" damping="0.1"/></default></default>\n  <include file="./common/arm_body.xml"/>\n</mujoco>\n')
+    # A ROS package: package:// meshes without package roots, an ASCII STL, a name differing in case.
+    write("downloads/my_robot_description/package.xml", '<?xml version="1.0"?>\n<package format="3"><name>my_robot_description</name><version>0.1.0</version></package>\n')
+    v = [(0, 0, 0), (0.1, 0, 0), (0, 0.1, 0), (0, 0, 0.1)]
+    stl = "solid t\n" + "".join(" facet normal 0 0 0\n  outer loop\n" + "".join("   vertex %g %g %g\n" % v[i] for i in t) + "  endloop\n endfacet\n"
+                                 for t in ((0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3))) + "endsolid t\n"
+    write("downloads/my_robot_description/meshes/link.stl", stl)
+    inertial = '<inertial><mass value="1"/><inertia ixx="0.01" iyy="0.01" izz="0.01" ixy="0" ixz="0" iyz="0"/></inertial>'
+    urdf = ('<?xml version="1.0"?>\n<robot name="my_robot">\n'
+            '  <link name="base"><visual><geometry><mesh filename="package://my_robot_description/meshes/link.stl"/></geometry></visual>'
+            '<collision><geometry><mesh filename="package://my_robot_description/meshes/LINK.STL"/></geometry></collision>' + inertial + '</link>\n'
+            '  <link name="tip"><collision><geometry><box size="0.05 0.05 0.05"/></geometry></collision>' + inertial + '</link>\n'
+            '  <joint name="j1" type="revolute"><parent link="base"/><child link="tip"/><origin xyz="0 0 0.2"/><axis xyz="0 0 1"/>'
+            '<limit lower="-1" upper="1" effort="1" velocity="1"/></joint>\n</robot>\n')
+    write("downloads/my_robot_description/urdf/my_robot.urdf", urdf)
+    write("downloads/my_robot_description/urdf/my_robot_as_xml.xml", urdf)
+    # An XML file that has nothing to do with models.
+    write("data/settings.xml", '<?xml version="1.0"?><config><volume>3</volume></config>\n')
+    write("check.gd", """extends SceneTree
+func _init():
+	_run.call_deferred()
+func _run():
+	var r := {}
+	for p in ["res://downloads/franka_emika_panda/scene.xml", "res://downloads/suite/reacher.xml",
+			"res://downloads/my_robot_description/urdf/my_robot.urdf", "res://downloads/my_robot_description/urdf/my_robot_as_xml.xml"]:
+		var m = load(p)
+		var inst := MujocoModel3D.new()
+		inst.model = m
+		root.add_child(inst)
+		r[p.get_file()] = {"joints": m.get_joint_names().size() if m else -1}
+	for i in 30:
+		await physics_frame
+	for c in root.get_children():
+		if c is MujocoModel3D and c.model:
+			r[c.model.resource_path.get_file()]["finite"] = Array(c.get_qpos()).all(func(v): return is_finite(v)) and c.get_qpos().size() > 0
+	print("RESULT " + JSON.stringify(r))
+	quit()
+""")
+    # Opened in the editor once, as a user would: no --import pass first.
+    code, log = godot(["--headless", "--editor", "--path", proj, "--quit-after", "3000"], timeout=600)
+    def importer(rel):
+        try:
+            with open(os.path.join(proj, rel + ".import")) as f:
+                for line in f:
+                    if line.startswith("importer="):
+                        return line.split("=", 1)[1].strip().strip('"')
+        except OSError:
+            return None
+    expect = {
+        "downloads/franka_emika_panda/scene.xml": "godot_mujoco.mjcf",
+        "downloads/franka_emika_panda/panda.xml": "godot_mujoco.mjcf",
+        "downloads/suite/reacher.xml": "godot_mujoco.mjcf",
+        "downloads/suite/common/skybox.xml": "skip",
+        "downloads/suite/common/arm_body.xml": "skip",
+        "downloads/my_robot_description/package.xml": "skip",
+        "downloads/my_robot_description/urdf/my_robot.urdf": "godot_mujoco.urdf",
+        "downloads/my_robot_description/urdf/my_robot_as_xml.xml": "godot_mujoco.mjcf",
+        "data/settings.xml": "skip",
+    }
+    got = {k: importer(k) for k in expect}
+    code2, log2 = godot(["--headless", "--path", proj, "-s", "res://check.gd"], timeout=300)
+    r = result_line(log2) or {}
+    errors = [l for l in log.splitlines() if l.startswith("ERROR")]
+    ok = got == expect and len(r) == 4 and all(v.get("joints", -1) > 0 and v.get("finite") for v in r.values()) and not errors
+    return {"passed": ok, "importers": got, "models": r, "errors": errors[:5],
+            "mismatch": {k: got[k] for k in expect if got[k] != expect[k]}}
+
+
 def main():
     global GODOT
     ap = argparse.ArgumentParser()
@@ -279,6 +369,28 @@ def main():
     r = run_test("flex_probe")
     add("Deformables: cloth, soft body, cable, tendon", r, "cloth rests at %.3f, soft cube top %.3f, cable tip %.3f, weight %.3f m (standalone MuJoCo: 0.355, 0.151, 0.246, 0.600)" % (
         r["cloth"]["end_y"], r["soft"]["end_y"], r["cable"]["end_y"], r["tendon"]["end_y"]) if "cloth" in r and r["cloth"].get("end_y") is not None else "")
+    # Planes and height fields of models in Godot physics, mocap, tendons, exact rays, deforming
+    # visuals and flex proxies, debug draw (D66-D71); Godot Physics and Jolt, threaded and not.
+    ft = {}
+    for eng, ov in (("godot", None), ("jolt", "[physics]\n" + jolt)):
+        for c in ("floor", "visuals", "ray", "mocap"):
+            ft[(c, eng, "0")] = run_test("features", ["--case=" + c], override=ov)
+    for c in ("mocap", "tendon", "ray", "visuals"):
+        ft[(c, "godot", "1")] = run_test("features", ["--case=" + c, "--threaded=1"])
+    ft[("tendon", "godot", "0")] = run_test("features", ["--case=tendon"])
+    ft[("debug", "godot", "0")] = run_test("features", ["--case=debug"])
+    for t in ("0", "1"):
+        ft[("frames", "godot", t)] = run_test("features", ["--case=frames", "--threaded=" + t])
+        ft[("cloth", "godot", t)] = run_test("features", ["--case=cloth", "--threaded=" + t])
+    g = lambda c, k, e="godot", t="0": ft[(c, e, t)].get(k, -1)
+    add("Model floors in Godot, mocap, tendons, exact rays", {"passed": all(x.get("passed") for x in ft.values())},
+        "Godot ball on an MJCF plane %.3f / height field %.3f m (Jolt %.3f / %.3f; exact 0.55 / 1.35); mocap pose error %.0e through a recompile; tendon length %.4f at limit 0.6, limit force %.1f N, actuator %.1f N; mj_ray hits box top at %.4f, skips transparent geoms; adopted cube's MuJoCo faces %.0e m from Godot's (threaded too)" % (
+            g("floor", "ball_on_plane"), g("floor", "ball_on_hfield"), g("floor", "ball_on_plane", "jolt"), g("floor", "ball_on_hfield", "jolt"),
+            g("mocap", "pose_after_recompile"), g("tendon", "length"), g("tendon", "limit_force"), g("tendon", "actuator_force"), g("ray", "top_y"), g("frames", "cube_face_error")))
+    add("Flex, tendon, skin and height field visuals; flex proxies; debug draw", {"passed": all(ft[k].get("passed") for k in ft if k[0] in ("visuals", "debug", "cloth"))},
+        "cloth drawn from %.2f to %.3f m, Godot ray hits it at %.3f m (Jolt too); Godot balls dropped and thrown at a cloth rest in it at %.2f / %.2f m (threaded too); skin follows its bone %s, tendon drawn %s; debug lines: tetrahedron %s (hull), 3x3 height field %s, joint limits %s" % (
+            g("visuals", "cloth_start_y"), g("visuals", "cloth_end_y"), g("visuals", "ray_cloth_y"), g("cloth", "dropped_y"), g("cloth", "thrown_y"), g("visuals", "skin_follows_bob"), g("visuals", "tendon_drawn"),
+            g("debug", "mesh_lines"), g("debug", "hfield_lines"), g("debug", "limit_lines")))
     r = run_test("raycast", override="[physics]\n" + jolt)
     add("M3 raycast hits moving arm, returns handle", r, "%s/%s rays hit %s; hand moved %.2f m; %s proxies (%s)" % (
         r.get("arm_hits"), r.get("rays"), r.get("hit_bodies"), r.get("hand_travel", 0), r.get("proxies"), r.get("physics_engine")) if "rays" in r else "")
@@ -337,16 +449,25 @@ def main():
     out = os.path.join(work, "editor.json")
     code, log = godot(["--headless", "-e", "--path", PROJECT, "--audio-driver", "Dummy", "--", "--editor-test=" + out], timeout=120)
     r = result_line(log) or {"passed": False, "error": "no result (exit %d)" % code}
-    add("Editor behaviour (§9.3)", r, "compiles (%s visual nodes), %s ticks, write ignored %s, %s recompile for 20 edits, %s for a move, %s nodes saved" % (
-        r.get("visual_nodes"), r.get("ticks"), r.get("write_ignored"), r.get("recompiles_for_20_edits"), r.get("recompiles_for_move"), r.get("saved_node_count")) if "ticks" in r else "")
+    gz = r.get("joint_gizmo", {})
+    add("Editor behaviour (§9.3) and tools (D75, D76)", r, "compiles (%s visual nodes), %s ticks, write ignored %s, %s recompile for 20 edits, %s for a move, %s nodes saved; warning on bad override %s; dropped model created %s; gizmo dragged %s by %.2f, undo %s, clicked body %s = cast_ray %s" % (
+        r.get("visual_nodes"), r.get("ticks"), r.get("write_ignored"), r.get("recompiles_for_20_edits"), r.get("recompiles_for_move"), r.get("saved_node_count"),
+        "no_such_joint" in r.get("warnings", {}).get("bad_override", ""), r.get("viewport_drop", {}).get("created"),
+        gz.get("dragged"), abs(gz.get("q_after", 0) - gz.get("q_before", 0)), gz.get("undo_restores"), gz.get("tree_selected"), gz.get("cast_ray_body")) if "ticks" in r else "")
+
+    r = downloads_test(work)
+    add("Downloaded models import as they are (D77)", r, "%d/%d files imported or set aside as expected (Menagerie .xml, dm_control fragments, ROS package.xml, URDF with package:// + ASCII STL + case, URDF as .xml, unrelated XML); %d models load and simulate; %d import errors%s" % (
+        len(r["importers"]) - len(r["mismatch"]), len(r["importers"]), sum(1 for v in r["models"].values() if v.get("finite")), len(r["errors"]),
+        "; mismatch %s" % r["mismatch"] if r["mismatch"] else ""))
 
     # Interaction demo (demo/interaction.tscn): every kind of interaction at once, threaded.
     out = os.path.join(work, "interaction.json")
     code, log = godot(["--headless", "--path", DEMO, "--audio-driver", "Dummy", "--fixed-fps", "60", "res://interaction.tscn",
                        "--", "--smoke=" + out], timeout=300)
     r = result_line(log) or {"passed": False, "error": "no result (exit %d)" % code}
-    add("Showcase demo: all six stations", r, "%s pick-and-place cycles, %s boxes in the bin; Go2 pushed %.2f m, standing %s; crates swept %.2f m; humanoid down the trimesh stairs %s times; %s welds, %s crates delivered; cart-pole within %.2f rad through %s shoves" % (
-        r.get("cycles"), r.get("boxes_in_bin"), r.get("go2_max_push", 0), r.get("go2_standing"), r.get("crates_moved", 0), r.get("humanoid_tumbles"), r.get("welds"), r.get("crates_delivered"), r.get("cartpole_max_angle", 9), r.get("cartpole_shoves")) if "cycles" in r else "")
+    add("Showcase demo: all eight stations", r, "%s pick-and-place cycles, %s boxes in the bin; Go2 pushed %.2f m, standing %s; crates swept %.2f m; humanoid down the trimesh stairs %s times; %s welds, %s crates delivered; cart-pole within %.2f rad through %s shoves; hammock held %s balls; crane load swung %.2f m on a rope up to %.0f N; pulley weight down %.2f m" % (
+        r.get("cycles"), r.get("boxes_in_bin"), r.get("go2_max_push", 0), r.get("go2_standing"), r.get("crates_moved", 0), r.get("humanoid_tumbles"), r.get("welds"), r.get("crates_delivered"), r.get("cartpole_max_angle", 9), r.get("cartpole_shoves"),
+        r.get("hammock_balls_held"), r.get("crane_max_swing", 0), r.get("rope_max_force", 0), -r.get("pulley_heavy_lowest", 0)) if "cycles" in r else "")
 
     # Export test: .pck of the demo, run next to a copy of the engine binary with no sources.
     exp = os.path.join(work, "export")

@@ -64,7 +64,10 @@
 			If [code]true[/code], [signal contact_started] and [signal contact_ended] are emitted. Off by default because tracking contacts costs time.
 		</member>
 		<member name="global_transform" type="Transform3D" setter="set_global_transform" getter="get_global_transform">
-			The body's global transform. Writable for bodies with a free joint (a teleport).
+			The body's global transform. Writable for bodies with a free joint (a teleport) and for mocap bodies (see [member mocap]), which is how a model's mocap targets are driven:
+			[codeblock]
+			robot.body("target").global_transform = $Handle.global_transform
+			[/codeblock]
 		</member>
 		<member name="inertia" type="Vector3" setter="" getter="get_inertia">
 			Principal moments of inertia, in the body's inertial frame (kg·m²).
@@ -74,6 +77,9 @@
 		</member>
 		<member name="mass" type="float" setter="" getter="get_mass">
 			The body's mass (kg).
+		</member>
+		<member name="mocap" type="bool" setter="" getter="is_mocap">
+			[code]true[/code] for a mocap body of the model ([code]mocap="true"[/code] in MJCF). Its [member global_transform] is writable: MuJoCo moves it there, kinematically, and anything welded to it follows. Mocap poses carry over recompiles and are part of [method MujocoWorld.save_state].
 		</member>
 	</members>
 	<signals>

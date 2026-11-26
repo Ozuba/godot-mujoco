@@ -8,14 +8,18 @@
 #  4 Trimesh terrain: the MuJoCo humanoid ragdolls down a Godot triangle-mesh staircase.
 #  5 Weld & IK: a Panda reaches a crate with Jacobian IK; a contact signal turns on a MujocoWeld3D.
 #  6 Controller: a cart-pole balanced by a MujocoController at 500 Hz.
-#  Click to throw balls at anything; hover anything to see what Godot's physics queries see there.
-# Controls: left click throw, Ctrl + left drag grabs anything (MujocoPerturber node), right drag orbit, wheel zoom, 1-6/0 focus, F1 debug draw, P pause.
+#  7 Deformables: a cloth hammock catches MuJoCo balls; a soft cube drops on a height-field mound.
+#  8 Tendons & mocap: a mocap crane hook carries a load on a rope tendon and a cable; an Atwood
+#    machine runs a tendon over a wheel.
+#  Click to throw balls at anything; hover anything to see what Godot's physics queries and
+#  MuJoCo's exact ray (MujocoWorld.cast_ray) see there.
+# Controls: left click throw, Ctrl + left drag grabs anything (MujocoPerturber node), right drag orbit, wheel zoom, 1-8/0 focus, F1 debug draw, P pause.
 # `-- --smoke=<out.json>` runs headless for a while and checks that everything interacted.
 # `-- --shot=<file.png>@<tick>[,...]` saves screenshots (windowed runs), `--view=<0-3>` picks the
 # camera, `--debug` starts with debug draw, `--no-hud` hides the text overlays.
 extends Node3D
 
-const DEBUG_FLAGS := 2 | 4 | 8 | 128 # collision geoms, contacts, contact forces, adopted bodies
+const DEBUG_FLAGS := 2 | 4 | 8 | 32 | 128 # collision geoms, contacts, contact forces, joint axes and limits, adopted bodies
 
 @onready var world: MujocoWorld = $MujocoWorld
 @onready var cam: Camera3D = $Camera3D
@@ -28,6 +32,8 @@ const DEBUG_FLAGS := 2 | 4 | 8 | 128 # collision geoms, contacts, contact forces
 @onready var terrain: Node3D = $TrimeshTerrain
 @onready var weld_station: Node3D = $WeldStation
 @onready var controller_station: Node3D = $ControllerStation
+@onready var deformables_station: Node3D = $DeformablesStation
+@onready var tendon_station: Node3D = $TendonStation
 
 const STATIONS := [
 	["Overview", "Every station at once. Hover anything: the line at the bottom is what a Godot raycast reports there."],
@@ -37,6 +43,8 @@ const STATIONS := [
 	["4  Trimesh terrain", "A Godot triangle mesh (stairs and bumps, ConcavePolygonShape3D) is exact in MuJoCo: convex prisms behind its faces. The humanoid ragdolls down it."],
 	["5  Weld & IK", "Jacobian IK (MujocoBody.get_jacobian) brings the fingertips to the crate; the Fingertip attachment's contact_started signal turns on a MujocoWeld3D."],
 	["6  Controller", "A MujocoController runs LQR between MuJoCo substeps (500 Hz) and keeps the cart-pole up. It gets shoved every 4 s; Ctrl + drag it yourself."],
+	["7  Deformables (flex)", "A cloth (2D flex) catches MuJoCo balls; a soft cube (3D flex) drops on a height-field mound. Both are drawn from MuJoCo's vertices every tick, and Godot sees them: throw balls at the cloth and the mound."],
+	["8  Tendons & mocap", "The hook is a mocap body moved from a script (MujocoBody.global_transform); the load hangs on a rope tendon, slack until taut, beside a cable. The Atwood machine's tendon wraps the wheel; MujocoTendon reports its length and force."],
 ]
 var view := 0
 var guide: Label
@@ -57,10 +65,10 @@ var boxes: Array[RigidBody3D] = []
 var balls: Array[RigidBody3D] = []
 
 # Camera orbit.
-var focus := Vector3(0, 0.3, -2.0)
+var focus := Vector3(0, 0.3, -3.0)
 var yaw := 0.0
-var pitch := -0.6
-var dist := 9.5
+var pitch := -0.62
+var dist := 11.0
 var orbiting := false
 
 var tick := 0
@@ -101,10 +109,10 @@ func _ready() -> void:
 	guide.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 	add_child(guide)
 	# Floating signs over the stations, shown in the overview.
-	var anchors := [$TurnstilePen, $PickAndPlace/Panda, $BallRain, terrain, weld_station, controller_station]
+	var anchors := [$TurnstilePen, $PickAndPlace/Panda, $BallRain, terrain, weld_station, controller_station, deformables_station, tendon_station]
 	for i in anchors.size():
 		var sign := Label3D.new()
-		sign.text = ["1  Turnstile", "2  Pick & place", "3  Ball rain", "4  Trimesh terrain", "5  Weld & IK", "6  Controller"][i]
+		sign.text = ["1  Turnstile", "2  Pick & place", "3  Ball rain", "4  Trimesh terrain", "5  Weld & IK", "6  Controller", "7  Deformables", "8  Tendons & mocap"][i]
 		sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		sign.pixel_size = 0.004
 		sign.font_size = 56
@@ -294,14 +302,17 @@ func _update_stats() -> void:
 	var s := world.get_stats()
 	var cp_angle: float = controller_station.angle()
 	var bal = controller_station.balancer
-	hud.text = "godot-mujoco showcase   [LMB throw  Ctrl+drag grab  RMB orbit  wheel zoom  1-6 / 0 stations  F1 debug draw  P pause]\n" + \
+	hud.text = "godot-mujoco showcase   [LMB throw  Ctrl+drag grab  RMB orbit  wheel zoom  1-8 / 0 stations  F1 debug draw  P pause]\n" + \
 		"tick %.0f us (MuJoCo step %.0f us)   mirrors %d   proxies %d   adopted %d   recompiles %d\n" % [
 			s.get("tick_time_usec", 0), s.get("step_time_usec", 0), s.get("mirrors", 0), s.get("proxies", 0),
 			world.get_adopted_bodies().size(), s.get("recompiles", 0)] + \
 		"pick & place cycles %d (adoptions %d, releases %d)   Go2 pushed up to %.2f m   crates swept %.2f m on average\n" % [
 			cycles, stats["adoptions"], stats["releases"], stats["go2_max_push"], stats["crates_moved"]] + \
-		"humanoid tumbles %d   welds %d, crates delivered %d (%s)   cart-pole %+.1f deg, controller %d calls/s" % [
-			terrain.tumbles, weld_station.welds, weld_station.delivered, weld_station.phase, rad_to_deg(cp_angle), _controller_rate(bal)]
+		"humanoid tumbles %d   welds %d, crates delivered %d (%s)   cart-pole %+.1f deg, controller %d calls/s\n" % [
+			terrain.tumbles, weld_station.welds, weld_station.delivered, weld_station.phase, rad_to_deg(cp_angle), _controller_rate(bal)] + \
+		"hammock sag %.2f m, balls held %d   rope %.0f N max   pulley belt %.3f m, %.1f N" % [
+			deformables_station.cloth_sag(), deformables_station.caught, tendon_station.max_rope_force,
+			tendon_station.belt().length if tendon_station.belt().is_valid() else 0.0, absf(tendon_station.belt().limit_force) if tendon_station.belt().is_valid() else 0.0]
 	_update_guide()
 
 var _rate_prev_calls := 0
@@ -327,6 +338,12 @@ func _hover(pos: Vector2) -> void:
 	var q := PhysicsRayQueryParameters3D.create(o, o + cam.project_ray_normal(pos) * 50.0)
 	var hit := get_world_3d().direct_space_state.intersect_ray(q)
 	var c: Object = hit.get("collider")
+	var mj := world.cast_ray(o, o + cam.project_ray_normal(pos) * 50.0)
+	var mj_text := ""
+	if not mj.is_empty():
+		var what: String = ("geom '%s' of " % mj["geom"].name) if mj["geom"] else ""
+		what += ("body '%s'" % mj["body"].name) if mj["body"] else str(mj["collider"].name if mj["collider"] else "?")
+		mj_text = "   |   MuJoCo ray: %s at %.2f m" % [what, mj["distance"]]
 	if c == null:
 		hover_text = "hover: nothing"
 	elif c is MujocoBody:
@@ -346,6 +363,7 @@ func _hover(pos: Vector2) -> void:
 		hover_text = "hover: Godot StaticBody3D '%s'%s: shared into MuJoCo as static geometry" % [c.name, shape_kind]
 	else:
 		hover_text = "hover: %s" % c
+	hover_text += mj_text
 
 # ---------------------------------------------------------------------------------------------
 # Input and camera
@@ -372,7 +390,7 @@ func _unhandled_input(e: InputEvent) -> void:
 		_hover(e.position)
 	elif e is InputEventKey and e.pressed and not e.echo:
 		match e.keycode:
-			KEY_0, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6:
+			KEY_0, KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6, KEY_7, KEY_8:
 				_view(e.keycode - KEY_0)
 			KEY_F1:
 				world.debug_draw = 0 if world.debug_draw != 0 else DEBUG_FLAGS
@@ -396,8 +414,12 @@ func _view(n: int) -> void:
 			_focus(weld_station.global_position + Vector3(0.15, 0.3, -0.3), 2.0, 0.35, -0.35)
 		6:
 			_focus(controller_station.global_position + Vector3(0, 0.45, 0), 2.2, 0.0, -0.2)
+		7:
+			_focus(deformables_station.global_position + Vector3(0, 0.45, 0), 2.6, 0.0, -0.35)
+		8:
+			_focus(tendon_station.global_position + Vector3(0, 0.7, 0), 2.8, 0.0, -0.25)
 		_:
-			_focus(Vector3(0, 0.3, -2.0), 9.5, 0.0, -0.6)
+			_focus(Vector3(0, 0.3, -3.0), 11.0, 0.0, -0.62)
 
 func _focus(p: Vector3, d: float, y: float, pt: float) -> void:
 	focus = p
@@ -432,9 +454,18 @@ func _write_smoke() -> void:
 	r["cartpole_max_angle"] = controller_station.balancer.max_angle
 	r["cartpole_shoves"] = controller_station.shoves
 	r["controller_calls"] = controller_station.balancer.calls
+	r["hammock_balls_held"] = deformables_station.caught
+	r["hammock_drops"] = deformables_station.drops
+	r["jelly_resets"] = deformables_station.jelly_resets
+	r["crane_max_swing"] = tendon_station.max_swing
+	r["rope_max_force"] = tendon_station.max_rope_force
+	r["pulley_resets"] = tendon_station.pulley_resets
+	r["pulley_heavy_lowest"] = tendon_station.lowest_heavy
 	var ok: bool = cycles >= 3 and in_bin >= 2 and stats["releases"] >= 2 and stats["go2_max_push"] > 0.005 and r["go2_standing"] and stats["crates_moved"] > 0.1 \
 		and terrain.tumbles >= 3 and terrain.lowest < 0.45 and weld_station.welds >= 2 and weld_station.delivered >= 1 \
-		and controller_station.balancer.max_angle < 0.35 and controller_station.shoves >= 5
+		and controller_station.balancer.max_angle < 0.35 and controller_station.shoves >= 5 \
+		and deformables_station.caught >= 2 and deformables_station.jelly_resets >= 3 \
+		and tendon_station.max_swing > 0.05 and tendon_station.max_rope_force > 5.0 and tendon_station.lowest_heavy < -0.25
 	r["passed"] = ok
 	var f := FileAccess.open(smoke_out, FileAccess.WRITE)
 	f.store_line(JSON.stringify(r))

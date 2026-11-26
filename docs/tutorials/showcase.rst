@@ -1,10 +1,11 @@
 The showcase demo
 =================
 
-The repository's ``demo/`` project opens on ``interaction.tscn``: six stations,
+The repository's ``demo/`` project opens on ``interaction.tscn``: eight stations,
 each demonstrating one part of the integration, in one scene. A guide line at the
 bottom of the screen explains the station you're looking at, and hovering
-anything shows what a Godot raycast reports there.
+anything shows what a Godot raycast reports there, and what MuJoCo's exact ray
+(``MujocoWorld.cast_ray``) hits.
 
 .. image:: ../img/showcase_hud.png
    :alt: The showcase with its overlays: statistics at the top, the guide line at the bottom
@@ -15,7 +16,7 @@ Controls
 .. list-table::
    :widths: 30 70
 
-   * - **1-6**, **0**
+   * - **1-8**, **0**
      - visit a station, back to the overview
    * - Left click
      - throw a ball where you click
@@ -24,12 +25,13 @@ Controls
    * - Right drag, wheel
      - orbit, zoom
    * - **F1**
-     - toggle debug draw
+     - toggle debug draw (collision geoms, contacts and forces, joint axes and
+       limits, adopted bodies)
    * - **P**
      - pause MuJoCo
 
 The stations are nodes in the scene: open it in the editor to see how each is
-built. Stations 4-6 have their own scripts in ``demo/stations/``.
+built. Stations 4-8 have their own scripts in ``demo/stations/``.
 
 1. Turnstile: mirrors
 ---------------------
@@ -93,12 +95,40 @@ A ``MujocoController`` runs LQR between MuJoCo substeps, 500 times a second, and
 keeps a cart-pole upright through a shove every 4 seconds. Ctrl + drag the pole
 to try it yourself. See :doc:`controlling_robots`.
 
+7. Deformables
+--------------
+
+.. image:: ../img/station_deformables.png
+   :alt: Station 7
+
+A cloth hammock (a 2D flex pinned to four posts) catches MuJoCo balls, and a
+soft cube (a 3D flex) drops onto a height-field mound and wobbles. Both are
+drawn every tick from MuJoCo's vertex positions. Godot sees them too: thrown
+balls bounce off the cloth (its flex proxy, a moving triangle mesh) and roll
+over the mound (a static triangle mesh). The flexes hold together with soft edge
+constraints rather than ``<elasticity>``, which in MuJoCo 4 needs the Euler or
+discrete integrator for the whole world. Models: ``demo/models/showcase/hammock.mjcf``
+and ``jelly.mjcf``.
+
+8. Tendons & mocap
+------------------
+
+.. image:: ../img/station_tendons.png
+   :alt: Station 8
+
+The crane's hook is a mocap body that the station script moves in a circle
+through ``MujocoBody.global_transform``. It carries a load on a rope (a spatial
+tendon whose length limit makes it slack when shorter) and a cable (a 1D flex
+pinned to the hook). Beside it, an Atwood machine hangs two weights on one tendon
+wrapped over a wheel; ``MujocoTendon`` reports its length and the force in the
+HUD. Models: ``crane.mjcf`` and ``pulley.mjcf``.
+
 Command-line options
 --------------------
 
 ``interaction.gd`` accepts a few options after ``--``:
 
-- ``--view=<0-6>``: start at a station;
+- ``--view=<0-8>``: start at a station;
 - ``--debug``: start with debug draw;
 - ``--no-hud``: hide the overlays (for screenshots);
 - ``--shot=<file.png>@<tick>[,...]``: save screenshots at given ticks;

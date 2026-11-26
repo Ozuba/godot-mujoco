@@ -50,6 +50,8 @@ Properties
    +-----------------------------------------------------------------------------------------+---------------------------------------------------------------------+
    | `float <https://docs.godotengine.org/en/stable/classes/class_float.html>`__             | :ref:`mass<class_MujocoBody_property_mass>`                         |
    +-----------------------------------------------------------------------------------------+---------------------------------------------------------------------+
+   | `bool <https://docs.godotengine.org/en/stable/classes/class_bool.html>`__               | :ref:`mocap<class_MujocoBody_property_mocap>`                       |
+   +-----------------------------------------------------------------------------------------+---------------------------------------------------------------------+
 
 .. rst-class:: classref-reftable-group
 
@@ -156,7 +158,11 @@ If ``true``, :ref:`contact_started<class_MujocoBody_signal_contact_started>` and
 - |void| **set_global_transform**\ (\ value\: `Transform3D <https://docs.godotengine.org/en/stable/classes/class_transform3d.html>`__\ )
 - `Transform3D <https://docs.godotengine.org/en/stable/classes/class_transform3d.html>`__ **get_global_transform**\ (\ )
 
-The body's global transform. Writable for bodies with a free joint (a teleport).
+The body's global transform. Writable for bodies with a free joint (a teleport) and for mocap bodies (see :ref:`mocap<class_MujocoBody_property_mocap>`), which is how a model's mocap targets are driven:
+
+::
+
+    robot.body("target").global_transform = $Handle.global_transform
 
 .. rst-class:: classref-item-separator
 
@@ -206,6 +212,22 @@ Linear velocity of the body's origin in global coordinates (m/s). Writable for b
 - `float <https://docs.godotengine.org/en/stable/classes/class_float.html>`__ **get_mass**\ (\ )
 
 The body's mass (kg).
+
+.. rst-class:: classref-item-separator
+
+----
+
+.. _class_MujocoBody_property_mocap:
+
+.. rst-class:: classref-property
+
+`bool <https://docs.godotengine.org/en/stable/classes/class_bool.html>`__ **mocap** :ref:`🔗<class_MujocoBody_property_mocap>`
+
+.. rst-class:: classref-property-setget
+
+- `bool <https://docs.godotengine.org/en/stable/classes/class_bool.html>`__ **is_mocap**\ (\ )
+
+``true`` for a mocap body of the model (``mocap="true"`` in MJCF). Its :ref:`global_transform<class_MujocoBody_property_global_transform>` is writable: MuJoCo moves it there, kinematically, and anything welded to it follows. Mocap poses carry over recompiles and are part of :ref:`MujocoWorld.save_state()<class_MujocoWorld_method_save_state>`.
 
 .. rst-class:: classref-section-separator
 

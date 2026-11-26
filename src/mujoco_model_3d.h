@@ -4,6 +4,8 @@
 #include "mujoco_model.h"
 #include "mujoco_visuals.h"
 
+#include <godot_cpp/classes/array_mesh.hpp>
+#include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/variant/packed_float64_array.hpp>
 #include <godot_cpp/classes/ref_counted.hpp>
@@ -23,6 +25,7 @@ class MujocoSite;
 class MujocoSensor;
 class MujocoGeom;
 class MujocoEquality;
+class MujocoTendon;
 
 class MujocoModel3D : public Node3D {
 	GDCLASS(MujocoModel3D, Node3D)
@@ -64,7 +67,21 @@ private:
 	};
 	Node3D *visual_root = nullptr;
 	Vector<VisualItem> visual_items;
+	// Deforming visuals (flexes, spatial tendons, skins), rebuilt every tick in world coordinates (D67).
+	struct DynamicVisual {
+		MeshInstance3D *node = nullptr;
+		Ref<ArrayMesh> mesh;
+		int kind = 0; // DYNAMIC_FLEX, DYNAMIC_TENDON, DYNAMIC_SKIN
+		int id = -1; // world id
+	};
+	enum {
+		DYNAMIC_FLEX,
+		DYNAMIC_TENDON,
+		DYNAMIC_SKIN,
+	};
+	Vector<DynamicVisual> dynamic_visuals;
 	bool warned_server_visuals = false;
+	PackedStringArray compile_problems; // from the world's last compile, shown as configuration warnings
 	VisualMeshCache visual_cache;
 	// What the visuals were built from: reused across recompiles when unchanged (SPEC §6.5).
 	const void *visuals_ref = nullptr;
@@ -74,6 +91,8 @@ private:
 	void _on_model_changed();
 	void _clear_visuals();
 	void _build_visuals(const InstanceBinding &b);
+	void _build_dynamic_visuals(const InstanceBinding &b);
+	void _update_dynamic_visuals();
 	bool _check_runtime_write(const char *p_what) const;
 
 protected:
@@ -122,6 +141,7 @@ public:
 	Ref<MujocoSensor> sensor(const String &p_name);
 	Ref<MujocoGeom> geom(const String &p_name);
 	Ref<MujocoEquality> equality(const String &p_name);
+	Ref<MujocoTendon> tendon(const String &p_name);
 
 	PackedFloat64Array get_qpos();
 	void set_qpos(const PackedFloat64Array &p_values);
@@ -151,6 +171,10 @@ public:
 	InstanceBinding *get_binding();
 	void _mj_compiled(const InstanceBinding *b); // b null: removed from the world or failed
 	void _mj_write_back(const InstanceBinding &b);
+	void _set_compile_problems(const PackedStringArray &p_problems);
+	// The generated visual meshes of a world body, with their global transforms (editor highlight).
+	void collect_body_meshes(int p_world_body, Vector<Ref<Mesh>> &r_meshes, Vector<Transform3D> &r_transforms) const;
+	PackedStringArray get_compile_problems() const { return compile_problems; }
 	void _register_attachment(MujocoAttachment3D *p_attachment);
 	void _unregister_attachment(MujocoAttachment3D *p_attachment);
 	bool _writing_transform = false;

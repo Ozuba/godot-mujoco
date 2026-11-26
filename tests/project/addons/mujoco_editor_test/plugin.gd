@@ -232,6 +232,270 @@ func _run() -> void:
 		and dec["after_tool"][0] >= 2 and dec["after_tool"][1] == 0 and dec["after_undo"] == [0, 1] \
 		and dec["after_redo"] == dec["after_tool"]
 
+	# Configuration warnings (D75): the world's compile problems show on the node, as the warning
+	# button on its row in the Scene dock.
+	var cw := {}
+	cw["clean"] = _dock_warning("Arm")
+	arm.set("joint/no_such_joint/damping", 2.0)
+	await _wait(1.0)
+	cw["bad_override"] = _dock_warning("Arm")
+	arm.overrides = {}
+	await _wait(1.0)
+	cw["cleared"] = _dock_warning("Arm")
+	var empty := MujocoModel3D.new()
+	empty.name = "EmptyModel"
+	root.add_child(empty)
+	empty.owner = root
+	await _wait(0.5)
+	cw["no_model"] = _dock_warning("EmptyModel")
+	root.remove_child(empty)
+	empty.free()
+	await _wait(0.3)
+	r["warnings"] = cw
+	ok = ok and cw["clean"] == "" and "no_such_joint" in cw["bad_override"] and cw["cleared"] == "" and "Set a model" in cw["no_model"]
+
+	# Dropping a model file into the 3D viewport creates a MujocoModel3D there, undoably (D75). Godot's
+	# own drag and drop: a drag started with force_drag, then a release over the viewport.
+	var dr := {}
+	EditorInterface.set_main_screen_editor("3D")
+	await _wait(0.3)
+	var drops := EditorInterface.get_base_control().find_children("*", "MujocoViewportDrop", true, false)
+	dr["overlays"] = drops.size()
+	var overlay: Control = null
+	for d in drops:
+		if d.is_visible_in_tree() and d.size.x > 10:
+			overlay = d
+	if overlay:
+		EditorInterface.get_selection().clear()
+		var before := root.get_child_count()
+		var data := {"type": "files", "files": ["res://models/menagerie/franka_emika_panda/scene.mjcf"]}
+		var other := {"type": "files", "files": ["res://tests/editor_scene.tscn"]}
+		dr["filter_idle"] = overlay.mouse_filter
+		overlay.force_drag(other, null)
+		await get_tree().process_frame
+		dr["filter_scene_drag"] = overlay.mouse_filter # a scene drag stays with the viewport
+		overlay.get_viewport().gui_cancel_drag()
+		await get_tree().process_frame
+		overlay.force_drag(data, null)
+		await get_tree().process_frame
+		dr["filter_model_drag"] = overlay.mouse_filter
+		var at: Vector2 = overlay.get_global_rect().get_center()
+		var vp := overlay.get_viewport()
+		Input.warp_mouse(at) # windowed runs: the real cursor would otherwise leave the drop target
+		var mm := InputEventMouseMotion.new()
+		mm.position = at
+		mm.global_position = at
+		vp.push_input(mm)
+		await get_tree().process_frame
+		var up := InputEventMouseButton.new()
+		up.button_index = MOUSE_BUTTON_LEFT
+		up.pressed = false
+		up.position = at
+		up.global_position = at
+		vp.push_input(up)
+		await _wait(1.0)
+		dr["filter_after"] = overlay.mouse_filter
+		var created: Node = null
+		for c in root.get_children():
+			if c is MujocoModel3D and c != arm:
+				created = c
+		dr["created"] = created != null
+		if created:
+			dr["name"] = String(created.name)
+			dr["owner_is_root"] = created.owner == root
+			dr["selected"] = created in EditorInterface.get_selection().get_selected_nodes()
+			dr["has_model"] = created.model != null
+			dr["instances"] = world.get_stats().get("instances", 0)
+			var ur2: UndoRedo = get_undo_redo().get_history_undo_redo(get_undo_redo().get_object_history_id(root))
+			ur2.undo()
+			await _wait(0.6)
+			dr["after_undo"] = root.get_child_count() == before
+		if dr["filter_after"] != Control.MOUSE_FILTER_IGNORE:
+			overlay.get_viewport().gui_cancel_drag()
+	r["viewport_drop"] = dr
+	ok = ok and dr["overlays"] >= 1 and dr.get("filter_idle", -1) == Control.MOUSE_FILTER_IGNORE \
+		and dr.get("filter_scene_drag", -1) == Control.MOUSE_FILTER_IGNORE and dr.get("filter_model_drag", -1) == Control.MOUSE_FILTER_STOP \
+		and dr.get("created", false) and dr.get("owner_is_root", false) and dr.get("has_model", false) and dr.get("selected", false) \
+		and dr.get("instances", 0) == 2 and dr.get("after_undo", false) and dr.get("filter_after", -1) == Control.MOUSE_FILTER_IGNORE
+
+	# Joint gizmo (D76): dragging a joint's handle in the viewport poses it, undoably; clicking a body
+	# highlights it and selects it in the inspector's body tree, and the tree highlights back.
+	var gz := {}
+	arm.position = Vector3(0, -0.45, 0) # the arm's middle at the editor camera's orbit center (zoom target)
+	await _wait(0.3)
+	EditorInterface.get_selection().clear()
+	EditorInterface.get_selection().add_node(arm)
+	EditorInterface.edit_node(arm)
+	await _wait(0.5)
+	var plugin_obj: Object = null
+	for g in arm.get_gizmos():
+		if g.get_plugin() and g.get_plugin().has_method("get_handle_points"):
+			plugin_obj = g.get_plugin()
+	gz["plugin"] = plugin_obj != null
+	if plugin_obj:
+		var pts: Dictionary = plugin_obj.get_handle_points(arm)
+		gz["handles"] = pts.size()
+		var vp3d := EditorInterface.get_editor_viewport_3d(0)
+		var cam := vp3d.get_camera_3d()
+		var surface: Control = null
+		for d in drops:
+			if d.get_parent() is Control and (d as Control).get_viewport() != null and d.is_visible_in_tree():
+				surface = d.get_parent()
+		var to_global := func(p3: Vector3) -> Vector2:
+			return surface.get_global_transform() * cam.unproject_position(p3)
+		var send := func(ev: InputEvent) -> void:
+			surface.get_viewport().push_input(ev)
+		var mouse := func(pos: Vector2, pressed: bool) -> InputEventMouseButton:
+			var e := InputEventMouseButton.new()
+			e.button_index = MOUSE_BUTTON_LEFT
+			e.pressed = pressed
+			e.position = pos
+			e.global_position = pos
+			if pressed:
+				e.button_mask = MOUSE_BUTTON_MASK_LEFT
+			return e
+		var motion := func(pos: Vector2, rel: Vector2) -> InputEventMouseMotion:
+			var e := InputEventMouseMotion.new()
+			e.position = pos
+			e.global_position = pos
+			e.relative = rel
+			e.button_mask = MOUSE_BUTTON_MASK_LEFT
+			return e
+		# Zoom in on the arm (the headless viewport is small): mouse wheel over the viewport.
+		if surface:
+			var center: Vector2 = surface.get_global_rect().get_center()
+			for i in 60:
+				if cam.unproject_position(arm.body("link0").global_transform.origin).distance_to(cam.unproject_position(arm.body("hand").global_transform.origin)) > 300:
+					break
+				var w := InputEventMouseButton.new()
+				w.button_index = MOUSE_BUTTON_WHEEL_UP
+				w.pressed = true
+				w.factor = 1.0
+				w.position = center
+				w.global_position = center
+				send.call(w)
+				await get_tree().process_frame
+			await _wait(0.5)
+			pts = plugin_obj.get_handle_points(arm)
+		# The hinge whose handle is farthest on screen from the others (joint1 and joint2 share an anchor).
+		var jn := ""
+		var best := -1.0
+		for k in pts:
+			if not String(k).begins_with("joint") or cam.is_position_behind(pts[k]):
+				continue
+			var dmin := 1e9
+			for k2 in pts:
+				if k2 != k:
+					dmin = minf(dmin, cam.unproject_position(pts[k]).distance_to(cam.unproject_position(pts[k2])))
+			if dmin > best:
+				best = dmin
+				jn = k
+		gz["dragged"] = jn
+		gz["handle_spacing_px"] = best
+		var q_before: float = arm.joint(jn).position if jn != "" else 0.0
+		var before_jp: Dictionary = arm.initial_joint_positions.duplicate()
+		if surface and jn != "":
+			var p0: Vector2 = to_global.call(pts[jn])
+			send.call(motion.call(p0, Vector2.ZERO))
+			send.call(mouse.call(p0, true))
+			await get_tree().process_frame
+			var p := p0
+			for i in 6:
+				p += Vector2(8, 4)
+				send.call(motion.call(p, Vector2(8, 4)))
+				await get_tree().process_frame
+			send.call(mouse.call(p, false))
+			await _wait(0.3)
+			gz["q_before"] = q_before
+			gz["q_after"] = arm.joint(jn).position
+			gz["stored"] = arm.initial_joint_positions.get(jn, null)
+			gz["highlight_after_drag"] = plugin_obj.get_highlight(arm)
+			gz["handle_moved"] = (plugin_obj.get_handle_points(arm)[jn] as Vector3).distance_to(pts[jn])
+			# The open inspector's pose slider follows the drag (in degrees), not a clamped value.
+			await _wait(0.8)
+			var slider_deg = null
+			var pstack: Array[Node] = [EditorInterface.get_inspector()]
+			while not pstack.is_empty():
+				var pn: Node = pstack.pop_back()
+				if pn is EditorProperty and pn.get_edited_property() == StringName("pose/" + jn):
+					for c in pn.find_children("*", "Range", true, false):
+						slider_deg = c.value
+				for c in pn.get_children(true):
+					pstack.append(c)
+			gz["slider_deg"] = slider_deg
+			gz["joint_deg"] = rad_to_deg(gz["q_after"])
+			var ur3: UndoRedo = get_undo_redo().get_history_undo_redo(get_undo_redo().get_object_history_id(arm))
+			ur3.undo()
+			await _wait(0.3)
+			gz["undo_restores"] = arm.initial_joint_positions == before_jp and absf(arm.joint(jn).position - q_before) < 1e-9
+		# Click a body away from the handles.
+		pts = plugin_obj.get_handle_points(arm)
+		var clicked := ""
+		gz["screen_size"] = surface.size if surface else Vector2()
+		gz["arm_span_px"] = cam.unproject_position(arm.body("link0").global_transform.origin).distance_to(cam.unproject_position(arm.body("hand").global_transform.origin))
+		for bn in ["link4", "link3", "link5", "link2", "link6"]:
+			var bp: Vector3 = arm.body(bn).global_transform.origin
+			if cam.is_position_behind(bp):
+				continue
+			var sp: Vector2 = cam.unproject_position(bp)
+			var far := true
+			for hp in pts.values():
+				if cam.unproject_position(hp).distance_to(sp) < 20:
+					far = false
+			if far:
+				var gp: Vector2 = to_global.call(bp)
+				send.call(motion.call(gp, Vector2.ZERO))
+				send.call(mouse.call(gp, true))
+				await get_tree().process_frame
+				send.call(mouse.call(gp, false))
+				await _wait(0.3)
+				clicked = bn
+				# What MuJoCo's ray (MujocoWorld.cast_ray, the runtime API) hits along the same camera ray.
+				var lp: Vector2 = cam.unproject_position(bp)
+				var hit: Dictionary = world.cast_ray(cam.project_ray_origin(lp), cam.project_ray_origin(lp) + cam.project_ray_normal(lp) * 100.0, true, null, 0x3f)
+				gz["cast_ray_body"] = hit["body"].get_name() if hit.get("body") else ""
+				break
+		gz["clicked_near"] = clicked
+		gz["highlight_after_click"] = plugin_obj.get_highlight(arm)
+		gz["arm_still_selected"] = arm in EditorInterface.get_selection().get_selected_nodes()
+		gz["selected_after_click"] = EditorInterface.get_selection().get_selected_nodes().map(func(n): return String(n.name))
+		# The inspector's body tree: the clicked body's row is selected; selecting a joint row highlights it.
+		EditorInterface.inspect_object(arm)
+		await _wait(0.3)
+		var body_tree: Tree = null
+		var tstack2: Array[Node] = [EditorInterface.get_inspector()]
+		while not tstack2.is_empty():
+			var n: Node = tstack2.pop_back()
+			if n is Tree and n.get_root() and n.tooltip_text.contains("highlight"):
+				body_tree = n
+			for c in n.get_children(true):
+				tstack2.append(c)
+		gz["tree_found"] = body_tree != null
+		if body_tree:
+			gz["tree_selected"] = body_tree.get_selected().get_text(0) if body_tree.get_selected() else ""
+			var it: TreeItem = body_tree.get_root()
+			while it:
+				if it.get_text(0).begins_with("joint4 "):
+					break
+				it = it.get_next_in_tree()
+			if it:
+				it.select(0)
+				await get_tree().process_frame
+				gz["highlight_after_tree"] = plugin_obj.get_highlight(arm)
+				for a in OS.get_cmdline_user_args():
+					if a.begins_with("--editor-shot="):
+						await _wait(0.5)
+						EditorInterface.get_editor_viewport_3d(0).get_texture().get_image().save_png(a.trim_prefix("--editor-shot="))
+	arm.position = Vector3.ZERO
+	await _wait(0.3)
+	r["joint_gizmo"] = gz
+	ok = ok and gz.get("plugin", false) and gz.get("handles", 0) >= 7 and absf(gz.get("q_after", 0.0) - gz.get("q_before", 0.0)) > 0.05 \
+		and gz.get("stored", null) != null and absf(float(gz.get("stored", 0.0)) - gz.get("q_after", 0.0)) < 1e-9 \
+		and gz.get("slider_deg") != null and absf(float(gz.get("slider_deg", 0.0)) - gz.get("joint_deg", 1e9)) < 0.05 \
+		and gz.get("highlight_after_drag", Vector2i(-1, -1)).y >= 0 and gz.get("handle_moved", 0.0) > 1e-3 and gz.get("undo_restores", false) \
+		and gz.get("highlight_after_click", Vector2i(-1, -1)).x >= 1 and gz.get("arm_still_selected", false) \
+		and gz.get("tree_selected", "").begins_with("link") and gz.get("tree_selected", "") == gz.get("cast_ray_body", "?") and gz.get("highlight_after_tree", Vector2i(-1, -1)).y >= 0
+
 	# Nothing generated is saved: packing the edited scene keeps only the authored nodes.
 	var ps := PackedScene.new()
 	ps.pack(root)
@@ -242,6 +506,25 @@ func _run() -> void:
 	r["saved_has_generated"] = text.contains("_MujocoVisuals") or text.contains("MeshInstance3D")
 	ok = ok and r["saved_node_count"] == 4 and not r["saved_has_generated"]
 	_finish(ok, r)
+
+# The tooltip of the configuration warning button on a node's row in the Scene dock, or "".
+func _dock_warning(node_name: String) -> String:
+	var stack: Array[Node] = [EditorInterface.get_base_control()]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n is Tree and n.get_root() and n.get_root().get_text(0) == EditorInterface.get_edited_scene_root().name:
+			var it: TreeItem = n.get_root()
+			while it:
+				if it.get_text(0) == node_name:
+					for b in it.get_button_count(0):
+						var tip := it.get_button_tooltip_text(0, b)
+						if "warning" in tip.to_lower():
+							return tip
+					return ""
+				it = it.get_next_in_tree()
+		for c in n.get_children(true):
+			stack.append(c)
+	return "(row not found)"
 
 func _shape_count(n: Node, cls: String) -> int:
 	var c := 0

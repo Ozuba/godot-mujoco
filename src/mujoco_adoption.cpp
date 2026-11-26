@@ -456,6 +456,9 @@ static void place_slot_geom(mjModel *m, int g, const Frame &p_on_body, const Fra
 	Frame f = P.inverse().mul(p_on_body);
 	mju_copy3(m->geom_pos + 3 * g, f.pos);
 	mju_copy4(m->geom_quat + 4 * g, f.quat);
+	// MuJoCo skips geom_pos / geom_quat for geoms compiled at their body's frame (geom_sameframe);
+	// spares are compiled that way, so without this the geom takes the spare's (principal) frame.
+	m->geom_sameframe[g] = mjSAMEFRAME_NONE;
 }
 
 bool MujocoWorldState::adopt(Node *p_body, bool p_report_failure) {
@@ -877,6 +880,7 @@ void MujocoWorldState::_restore_adopted(const std::vector<AdoptCarry> &p_carry) 
 				mju_copy3(m->geom_size + 3 * g, c.gsize);
 				mju_copy3(m->geom_pos + 3 * g, c.gpos);
 				mju_copy4(m->geom_quat + 4 * g, c.gquat);
+				m->geom_sameframe[g] = mjSAMEFRAME_NONE;
 				update_geom_bounds(m, g);
 			} else if (g - m->body_geomadr[b] < (int)s.geom_local.size()) {
 				place_slot_geom(m, g, s.geom_local[g - m->body_geomadr[b]], c.a.P);
@@ -1079,6 +1083,25 @@ static void mujoco_body_spheres(const mjModel *m, const mjData *d, const std::ve
 			}
 		}
 	}
+	// Flexes that collide: their vertex bodies have no geoms, so without these Godot bodies near a
+	// cloth were only mirrored, and each engine saw the other's object as immovable (D74).
+	for (int f = 0; f < m->nflex; f++) {
+		if (!m->flex_contype[f] && !m->flex_conaffinity[f]) {
+			continue;
+		}
+		const mjtNum *xp = d->flexvert_xpos + 3 * m->flex_vertadr[f];
+		int n = m->flex_vertnum[f];
+		if (n == 0) {
+			continue;
+		}
+		Vector3 lo = vec_from_mj(xp), hi = lo;
+		for (int v = 1; v < n; v++) {
+			Vector3 p = vec_from_mj(xp + 3 * v);
+			lo = lo.min(p);
+			hi = hi.max(p);
+		}
+		r_out.push_back({ (lo + hi) * 0.5f, 0.5 * (double)(hi - lo).length() + m->flex_radius[f] });
+	}
 }
 
 static bool near_any(const std::vector<BodySphere> &p_spheres, const Vector3 &p_center, double p_radius) {
@@ -1263,6 +1286,16 @@ void MujocoWorldState::_accumulate_static_impulses(mjData *p_data) {
 	for (int64_t i = 0; i < p_data->ncon; i++) {
 		const mjContact &con = p_data->contact[i];
 		if (con.geom[0] < 0 || con.geom[1] < 0) {
+			// A spare touching a flex (D74): something MuJoCo resolves, whose impulse goes back to Godot.
+			int g = con.geom[0] >= 0 ? con.geom[0] : con.geom[1];
+			if (g >= 0 && (con.flex[0] >= 0 || con.flex[1] >= 0)) {
+				for (StaticAccumulator &a : static_acc) {
+					if (a.body == m->geom_bodyid[g]) {
+						a.touched = true;
+						a.touched_flex = true;
+					}
+				}
+			}
 			continue;
 		}
 		int b0 = m->geom_bodyid[con.geom[0]], b1 = m->geom_bodyid[con.geom[1]];
@@ -1300,6 +1333,7 @@ void MujocoWorldState::_fold_static_impulses() {
 				mju_addTo3(c.Js, a.Js);
 				mju_addTo3(c.Ls, a.Ls);
 				c.touched = c.touched || a.touched;
+				c.touched_flex = c.touched_flex || a.touched_flex;
 				break;
 			}
 		}
@@ -1355,6 +1389,7 @@ void MujocoWorldState::_couple_begin(mjData *p_data) {
 		mju_zero3(c.Js);
 		mju_zero3(c.Ls);
 		c.touched = false;
+		c.touched_flex = false;
 		momentum(c.mass, com, vcom, Iw, w, P, c.L0); // about the world origin
 		c.started = true;
 	}
@@ -1413,6 +1448,8 @@ void MujocoWorldState::_couple_end(mjData *p_data, int p_substeps) {
 				mjtNum cnew[3], Inew[9];
 				mju_copy3(cnew, c.c0);
 				mju_copy(Inew, Iw, 9);
+				bool placed_threaded = false;
+				mjtNum Lb[3] = { 0, 0, 0 }, v_cur[3] = { 0, 0, 0 }, w_cur[3] = { 0, 0, 0 };
 				if (!d_back) {
 					// Godot's step (16.7 ms at 60 Hz), not MuJoCo's (8 or 9 substeps of 2 ms), so that
 					// Godot's integration lands the body on the spare's end pose exactly.
@@ -1446,8 +1483,30 @@ void MujocoWorldState::_couple_end(mjData *p_data, int p_substeps) {
 						cnew[k] = com[k] - vcom[k] * Tg;
 					}
 					ps->body_set_state(c.rid, PhysicsServer3D::BODY_STATE_TRANSFORM, xform_from_quat(body.pos, body.quat));
-				} else if (st) {
+				} else if (st && !c.touched_flex) {
 					vec_to_mj(st->get_transform().origin + st->get_center_of_mass(), cnew);
+				} else if (st) {
+					// Threaded, against a flex: the spare stepped while Godot stepped the body freely; both
+					// now describe the same moment. Put the body where the spare ended, or the yielding
+					// surface lets it run a tick deeper every tick (D74). Not done otherwise: it would
+					// override Godot's own contacts of that tick (a body resting on a Godot floor).
+					// Angular momentum about the origin before the move, kept (plus dL) through it: moving
+					// a body changes c x p, which no impulse caused.
+					GodotBodyState gb;
+					if (read_godot_body(st, gb)) {
+						mjtNum cb[3], Pb[3];
+						mju_add3(cb, gb.f.pos, gb.off);
+						momentum(gb.mass, cb, gb.v_com, gb.Iw, gb.w, Pb, Lb);
+						mju_copy3(v_cur, gb.v_com);
+						mju_copy3(w_cur, gb.w);
+						placed_threaded = true;
+					}
+					Frame end;
+					mju_copy3(end.pos, p_data->qpos + s.qpos);
+					mju_copy4(end.quat, p_data->qpos + s.qpos + 3);
+					Frame body = end.mul(c.P.inverse());
+					ps->body_set_state(c.rid, PhysicsServer3D::BODY_STATE_TRANSFORM, xform_from_quat(body.pos, body.quat));
+					mju_copy3(cnew, com);
 				}
 				// Torque impulse from the body's state where it's applied, so Godot's angular momentum
 				// becomes exactly L0 + dL: T = L0 + dL - Inew w0 - cnew x (m v0 + J).
@@ -1461,6 +1520,17 @@ void MujocoWorldState::_couple_end(mjData *p_data, int p_substeps) {
 					mju_cross(cxp, cnew, p_after);
 					for (int k = 0; k < 3; k++) {
 						Timp[k] = target[k] - Iw0[k] - cxp[k];
+					}
+				} else if (placed_threaded) {
+					// Threaded, moved to the spare's end: L becomes Lb + dL with the body's own velocities.
+					mjtNum Iwc[3], pc[3];
+					mju_mulMatVec3(Iwc, Inew, w_cur);
+					for (int k = 0; k < 3; k++) {
+						pc[k] = c.mass * v_cur[k] + J[k];
+					}
+					mju_cross(cxp, cnew, pc);
+					for (int k = 0; k < 3; k++) {
+						Timp[k] = Lb[k] + dL[k] - Iwc[k] - cxp[k];
 					}
 				} else {
 					// Threaded: Godot has stepped since; apply the change, about where J lands.

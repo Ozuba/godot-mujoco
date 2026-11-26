@@ -1,7 +1,7 @@
 [remap]
 
 importer="godot_mujoco.urdf"
-importer_version=1
+importer_version=2
 type="MujocoModel"
 uid="uid://d18gce263eed5"
 path="res://.godot/imported/collada_arm.urdf-26f175912a998ba3cdb5a710b9d801a3.res"
@@ -17,3 +17,4 @@ package_roots=PackedStringArray("res://models")
 concave_collision=0
 default_up_axis=0
 visual_meshes=true
+fuse_static=false

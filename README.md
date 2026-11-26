@@ -33,7 +33,7 @@ tools/build.sh        # writes the libraries into addons/godot_mujoco/bin/
 
 ```gdscript
 var arm := MujocoModel3D.new()
-arm.model = load("res://robots/panda/scene.mjcf")   # an imported MJCF or URDF file
+arm.model = load("res://robots/panda/scene.xml")    # an imported MJCF or URDF file
 arm.keyframe = "home"
 add_child(arm)
 
@@ -47,7 +47,8 @@ The documentation, with tutorials and the class reference, is in [`docs/`](docs/
 Every class is also documented in the editor's built-in help.
 
 The [`demo/`](demo/) project is a showcase with one station per feature: grasping Godot objects, Godot balls hitting
-a quadruped, robots on triangle-mesh terrain, welds triggered by contact signals and a 500 Hz balancing controller.
+a quadruped, robots on triangle-mesh terrain, welds triggered by contact signals, a 500 Hz balancing controller,
+cloth and a soft body (flex) on a height field, and a mocap crane with rope and pulley tendons.
 
 ## Status
 

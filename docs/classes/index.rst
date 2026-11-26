@@ -49,6 +49,7 @@ Variant types
     class_mujocospecsite
     class_mujocospectendon
     class_mujocospectexture
+    class_mujocotendon
     class_mujocoweld3d
     class_mujocoworld
 

@@ -30,11 +30,11 @@
 			<param index="1" name="body_b" type="MujocoBody" />
 			<description>
 				Adds a weld equality constraint between [param body_a] and [param body_b] (they can belong to different instances, for example a gripper and an object) and returns its handle. Recompiles the world once; the constraint starts inactive. [method MujocoEquality.activate] holds the bodies at their current relative pose. [MujocoWeld3D] does the same as a node in the scene.
-			[codeblock]
-			weld = world.add_weld(arm.body("hand"), box.body("box"))
-			# later, once weld.is_valid():
-			weld.activate()
-			[/codeblock]
+				[codeblock]
+				weld = world.add_weld(arm.body("hand"), box.body("box"))
+				# later, once weld.is_valid():
+				weld.activate()
+				[/codeblock]
 			</description>
 		</method>
 		<method name="adopt">
@@ -42,6 +42,21 @@
 			<param index="0" name="body" type="Node" />
 			<description>
 				Hands the Godot [RigidBody3D] [param body] over to MuJoCo now, regardless of interaction volumes. Returns [code]false[/code] if it can't be adopted (no free spare of its shape, policy [code]"never"[/code], or no instance with [member MujocoModel3D.interaction_radius] above zero, which is what compiles adoption spares into the world).
+			</description>
+		</method>
+		<method name="cast_ray">
+			<return type="Dictionary" />
+			<param index="0" name="from" type="Vector3" />
+			<param index="1" name="to" type="Vector3" />
+			<param index="2" name="include_static" type="bool" default="true" />
+			<param index="3" name="exclude" type="MujocoBody" default="null" />
+			<param index="4" name="groups" type="int" default="63" />
+			<description>
+				Casts a ray from [param from] to [param to] against MuJoCo's geoms with [code]mj_ray[/code], exactly on MuJoCo's geometry (Godot's raycasts hit the proxies, which are convex hulls of meshes). Returns an empty [Dictionary] if nothing is hit before [param to], otherwise:
+				- [code]position[/code], [code]normal[/code] and [code]distance[/code];
+				- [code]collider[/code]: the [MujocoModel3D] owning the geom, or the Godot body it represents (shared static geometry, mirrors, adopted and coupled bodies);
+				- [code]body[/code] and [code]geom[/code]: their handles, for geoms of an instance ([code]null[/code] for unnamed geoms and the model's static geoms).
+				[param include_static] [code]false[/code] skips geoms of static bodies (floors, shared level geometry). [param exclude] skips one body. [param groups] is a bit mask of MuJoCo geom groups 0 to 5. Like MuJoCo, rays skip geoms whose alpha is 0.
 			</description>
 		</method>
 		<method name="get_adopted_bodies" qualifiers="const">
@@ -268,7 +283,7 @@
 			Elliptic friction cones.
 		</constant>
 		<constant name="DEBUG_GEOMS" value="1" enum="DebugDraw" is_bitfield="true">
-			Draw every geom.
+			Draw every geom. Meshes are drawn as their edges (collision meshes as their convex hull, the shape MuJoCo collides with), height fields as a grid. Flexes are drawn as their edges; their vertex bodies and joints aren't drawn.
 		</constant>
 		<constant name="DEBUG_COLLISION_GEOMS" value="2" enum="DebugDraw" is_bitfield="true">
 			Draw geoms that can collide: robot collision geoms, shared static geoms and mirrors.
@@ -283,7 +298,7 @@
 			Draw body centers of mass.
 		</constant>
 		<constant name="DEBUG_JOINT_AXES" value="32" enum="DebugDraw" is_bitfield="true">
-			Draw hinge and slide joint axes.
+			Draw hinge and slide joint axes and, for limited joints, their range: an arc from the lower to the upper limit with a white spoke at the current angle, or the travel along a slide joint with a tick at the current position.
 		</constant>
 		<constant name="DEBUG_INTERACTION_VOLUMES" value="64" enum="DebugDraw" is_bitfield="true">
 			Draw adoption volumes ([member MujocoModel3D.interaction_radius]).

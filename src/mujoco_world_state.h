@@ -15,6 +15,7 @@
 #include <string>
 #include <thread>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 namespace godot {
@@ -97,6 +98,7 @@ struct InstanceBinding {
 	Dictionary plan_overrides;
 	String plan_name;
 	bool plan_failed = false;
+	PackedStringArray plan_messages; // this instance's compile errors and override warnings, for its node
 	const std::vector<int> *ids_for(mjtObj p_type) const;
 };
 
@@ -224,6 +226,8 @@ public:
 		// Instances whose spec doesn't compile on its own with the world's options, found after the
 		// combined compile failed (DECISIONS.md D57).
 		std::vector<std::pair<MujocoModel3D *, String>> culprits;
+		// Instances left out while planning (main thread), with why: shown on their nodes.
+		std::vector<std::pair<MujocoModel3D *, String>> plan_problems;
 		struct Equality {
 			String name;
 			int type;
@@ -252,6 +256,7 @@ public:
 		mjtNum Js[3] = { 0, 0, 0 };
 		mjtNum Ls[3] = { 0, 0, 0 };
 		bool touched = false;
+		bool touched_flex = false;
 	};
 	std::vector<StaticAccumulator> static_acc;
 	HashMap<String, ExactShapes> couple_exact_registry; // coupling's exact slots (D64), likewise
@@ -301,6 +306,7 @@ public:
 		mjtNum Js[3] = { 0, 0, 0 };
 		mjtNum Ls[3] = { 0, 0, 0 };
 		bool touched = false; // touched a MuJoCo body (not shared static geometry) during the step
+		bool touched_flex = false; // touched a flex during the step (D74)
 		double gravity_scale = 1.0;
 		bool started = false; // a step has run from v0 / L0
 		int far_ticks = 0;
@@ -366,6 +372,8 @@ public:
 		RID body;
 		std::vector<RID> shapes;
 		int world_body = -1; // 0: an instance's static geoms (on MuJoCo's world body)
+		int flex = -1; // a flex's surface, rebuilt every tick (D67)
+		bool backface = false;
 		Ref<MujocoBody> handle;
 		// World proxies: each shape's geom and its pose relative to the geom, to follow a moved
 		// welded instance (the proxy body itself stays at the origin).
@@ -376,6 +384,10 @@ public:
 		std::vector<WorldShape> world_shapes;
 	};
 	std::vector<Proxy> proxies;
+	// Debug draw: unique edges per mesh (vertex id pairs), [0] its faces, [1] its convex hull (D71).
+	std::vector<std::vector<int>> debug_mesh_edges[2];
+	uint64_t debug_edges_generation = UINT64_MAX;
+	std::vector<char> debug_flex_body; // world body id -> 1 for flex vertex and node bodies
 	// Convex proxy shapes of meshes, kept across recompiles (key: model, file revision, mesh).
 	HashMap<String, RID> proxy_shape_cache;
 
@@ -417,6 +429,7 @@ public:
 	Error load_state(const PackedByteArray &p_state);
 	Dictionary get_stats() const;
 	Array get_contact_pairs() const;
+	Dictionary cast_ray(const Vector3 &p_from, const Vector3 &p_to, bool p_include_static, const Ref<MujocoBody> &p_exclude, int p_groups);
 	bool adopt(Node *p_body, bool p_report_failure = true);
 	bool _adopt(Node *p_body, bool p_report_failure);
 	void release(Node *p_body);
@@ -460,6 +473,7 @@ private:
 	void _physics_tick(double p_delta);
 	bool _add_model_files(const Ref<MujocoModel> &p_model);
 	void _emit_compiled(bool p_ok, const String &p_message);
+	void _publish_problems(const std::unordered_map<MujocoModel3D *, PackedStringArray> &p_problems);
 	void _resolve_settings();
 	void _update_gravity();
 	bool _should_step() const;

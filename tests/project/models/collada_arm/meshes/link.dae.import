@@ -40,3 +40,4 @@ materials/extract=0
 materials/extract_format=0
 materials/extract_path=""
 _subresources={}
+mujoco/decompose_concave_collision=false
