@@ -1,13 +1,13 @@
 :allow_comments: False
 
-godot_mujoco Documentation
+godot-mujoco Documentation
 ==========================
 
 .. image:: img/showcase_overview.png
    :align: center
-   :alt: The godot_mujoco showcase: six stations with robots and Godot physics in one scene
+   :alt: The godot-mujoco showcase: six stations with robots and Godot physics in one scene
 
-**godot_mujoco** embeds the `MuJoCo <https://mujoco.org>`__ physics engine in
+**godot-mujoco** embeds the `MuJoCo <https://mujoco.org>`__ physics engine in
 Godot 4 as a GDExtension. Robots and mechanisms are MuJoCo models, simulated by
 MuJoCo with its accuracy, while the rest of the scene stays ordinary Godot
 physics (Jolt). The two engines interact: Godot bodies collide with robots,

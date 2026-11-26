@@ -5,7 +5,7 @@ usage: reference.py --model panda|go2 --bin <godot qpos file> --source <model xm
                     [--mode replay|compose|controller]
 Prints one JSON line with the max joint errors against
   source: the Menagerie MJCF (Z-up) with the world settings, free-joint poses rotated into Y-up;
-  export: the world compiled by godot_mujoco and written with MujocoWorld.save_mjcf() (replay mode).
+  export: the world compiled by godot-mujoco and written with MujocoWorld.save_mjcf() (replay mode).
 Modes: replay (compare.gd), compose (compose.gd: panda_nohand + hand composed in Godot vs panda.xml),
 controller (controller.gd: a per-substep PD controller, run here through mjcb_control).
 """
@@ -20,7 +20,7 @@ R_UP = np.array([0.5, -0.5, 0.5, 0.5])
 
 
 def world_options(m, gravity):
-    """The world settings of godot_mujoco's defaults (SPEC §5.5) replace the model's <option>."""
+    """The world settings of godot-mujoco's defaults (SPEC §5.5) replace the model's <option>."""
     d = mujoco.MjOption()
     for name in ["timestep", "impratio", "tolerance", "ls_tolerance", "noslip_tolerance", "ccd_tolerance",
                  "density", "viscosity", "o_margin", "integrator", "cone", "jacobian", "solver",

@@ -1,15 +1,25 @@
-; godot_mujoco demo: a Franka Panda, a Unitree Go2 and a Collada URDF arm.
+; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
 config_version=5
 
 [application]
-config/name="godot_mujoco demo"
+
+config/name="godot-mujoco demo"
 run/main_scene="res://interaction.tscn"
 config/features=PackedStringArray("4.7")
 
 [display]
+
 window/size/viewport_width=1280
 window/size/viewport_height=720
 
 [physics]
-common/physics_ticks_per_second=60
+
+3d/physics_engine="Jolt Physics"
 mujoco/package_roots=PackedStringArray("res://models")

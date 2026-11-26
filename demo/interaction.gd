@@ -1,4 +1,4 @@
-# godot_mujoco showcase: MuJoCo robots and Godot physics in one scene. The stations are nodes in
+# godot-mujoco showcase: MuJoCo robots and Godot physics in one scene. The stations are nodes in
 # interaction.tscn (move or edit them in the editor); this script drives the first three and the
 # camera, the others have their own scripts in stations/.
 #  1 Turnstile: a Godot AnimatableBody3D sweeps MuJoCo crates around a Godot pen (mirrors).
@@ -294,7 +294,7 @@ func _update_stats() -> void:
 	var s := world.get_stats()
 	var cp_angle: float = controller_station.angle()
 	var bal = controller_station.balancer
-	hud.text = "godot_mujoco showcase   [LMB throw  Ctrl+drag grab  RMB orbit  wheel zoom  1-6 / 0 stations  F1 debug draw  P pause]\n" + \
+	hud.text = "godot-mujoco showcase   [LMB throw  Ctrl+drag grab  RMB orbit  wheel zoom  1-6 / 0 stations  F1 debug draw  P pause]\n" + \
 		"tick %.0f us (MuJoCo step %.0f us)   mirrors %d   proxies %d   adopted %d   recompiles %d\n" % [
 			s.get("tick_time_usec", 0), s.get("step_time_usec", 0), s.get("mirrors", 0), s.get("proxies", 0),
 			world.get_adopted_bodies().size(), s.get("recompiles", 0)] + \

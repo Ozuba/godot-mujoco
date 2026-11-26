@@ -6,5 +6,5 @@
     <path d="M72 46 L84 38 M72 46 L84 56"/>
     <path d="M6 82 L32 82"/>
   </g>
-  <text x="100" y="62" font-family="Inter, Helvetica, Arial, sans-serif" font-size="40" font-weight="700" fill="#ffffff">godot_mujoco</text>
+  <text x="100" y="62" font-family="Inter, Helvetica, Arial, sans-serif" font-size="40" font-weight="700" fill="#ffffff">godot-mujoco</text>
 </svg>

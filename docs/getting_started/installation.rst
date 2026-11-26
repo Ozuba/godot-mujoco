@@ -44,8 +44,8 @@ Building from source
 
 .. code-block:: bash
 
-   git clone https://github.com/Ozuba/godot_mujoco
-   cd godot_mujoco
+   git clone https://github.com/Ozuba/godot-mujoco
+   cd godot-mujoco
    thirdparty/fetch.sh   # godot-cpp, MuJoCo and test models at pinned versions
    tools/build.sh        # both libraries into addons/godot_mujoco/bin/
 

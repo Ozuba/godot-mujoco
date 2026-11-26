@@ -1,4 +1,4 @@
-# godot_mujoco — MuJoCo as a physics co-solver for Godot
+# godot-mujoco — MuJoCo as a physics co-solver for Godot
 
 Status: M1–M5 implemented; see `docs/DECISIONS.md` for how each section was implemented.
 Revision 5. Revision 2 made models resources wrapping an `mjSpec`, placed by instance nodes (§12 explains why).
@@ -14,7 +14,7 @@ That works for games and wheeled robots. Long kinematic chains, stiff joint driv
 
 MuJoCo solves articulated systems exactly, in generalized (joint) coordinates, with implicit actuators and a contact model built for robotics.
 
-godot_mujoco runs MuJoCo next to Godot's physics engine:
+godot-mujoco runs MuJoCo next to Godot's physics engine:
 - **MuJoCo simulates robots and mechanisms**, described by MuJoCo models (MJCF or URDF), and the objects they physically interact with.
 - **Godot's physics engine simulates everything else**: props, crowds, vehicles, game logic.
 - **The two exchange geometry and poses every physics tick**, and hand objects over to each other when a robot touches them.
@@ -55,7 +55,7 @@ godot_mujoco runs MuJoCo next to Godot's physics engine:
 
 Godot's own patterns, mapped onto MuJoCo:
 
-| Godot pattern | godot_mujoco |
+| Godot pattern | godot-mujoco |
 |---|---|
 | `Mesh` resource + `MeshInstance3D` node | `MujocoModel` resource (wraps an `mjSpec`) + `MujocoModel3D` node |
 | `material_override` on an instance | `overrides` on the instance: parameter changes applied at compile time, the model file untouched |
@@ -321,6 +321,8 @@ Godot's `collision_layer` / `collision_mask` and MuJoCo's `contype` / `conaffini
 | `HeightMapShape3D` | hfield | Static geometry only. Elevations are normalized by MuJoCo; the geom sits at the lowest height. |
 | `WorldBoundaryShape3D` | plane | Static geometry only. |
 | `ConcavePolygonShape3D` | meshes | Convex prisms behind the faces, coplanar neighbours merged (DECISIONS.md D64): the surface is exact, floors and walls become a few pieces. Static and mirrored bodies. |
+
+**Contact parameters:** a Godot body's geoms (shared, mirrored, adopted, coupled) take sliding friction and bounce from its `PhysicsMaterial`, and optional `mujoco_*` metadata on the body sets torsional and rolling friction, `condim`, priority, `solref`, `solimp`, margin and gap (DECISIONS.md D65).
 
 **Scale:** uniform scale is baked into the geom size. Non-uniform scale is supported for convex meshes (vertices are transformed) and boxes (shared as a convex mesh of their corners), and skipped with a warning for other primitives.
 

@@ -256,6 +256,18 @@ def main():
     add("Trimeshes and convex shapes exact in MuJoCo", {"passed": all(x.get("passed") for x in sh)},
         "boxes on a trimesh floor/step/platform at %.1f/%.1f/%.1f mm from the true height; %s static pieces for 1812 triangles; balls roll off a spawned and a coupled convex wedge (threaded too)" % (
             1000 * abs(h0.get("box_on_trimesh_floor", 1) - 0.05), 1000 * abs(h0.get("box_on_trimesh_step", 1) - 0.25), 1000 * abs(h0.get("box_on_trimesh_platform", 1) - 0.70), h0.get("static_pieces")) if "box_on_trimesh_floor" in h0 else "")
+    cm = {}
+    for c in ("static_roll", "static_spin", "mirror_roll", "coupled_spin", "adopted_spin"):
+        for m in ("1", "0"):
+            cm[(c, m)] = run_test("contact_meta", ["--case=" + c, "--meta=" + m])
+    cm[("bouncy", "1")] = run_test("contact_meta", ["--case=static_roll", "--meta=1", "--bounce=0.5"])
+    cm[("bad", "1")] = run_test("contact_meta", ["--case=static_roll", "--bad=1"])
+    frac = lambda k: cm[k].get("speed_fraction", -1)
+    add("Contact metadata: torsional and rolling friction from Godot bodies", {"passed": all(x.get("passed") for x in cm.values())},
+        "motion left after 1 s with / without metadata: shared floor rolling %.2f / %.2f, spinning %.2f / %.2f; runtime mirror rolling %.2f / %.2f; coupled ball spinning %.2f / %.2f; adopted %.2f / %.2f; bouncy floor %.2f; invalid metadata ignored %.2f" % (
+            frac(("static_roll", "1")), frac(("static_roll", "0")), frac(("static_spin", "1")), frac(("static_spin", "0")),
+            frac(("mirror_roll", "1")), frac(("mirror_roll", "0")), frac(("coupled_spin", "1")), frac(("coupled_spin", "0")),
+            frac(("adopted_spin", "1")), frac(("adopted_spin", "0")), frac(("bouncy", "1")), frac(("bad", "1"))))
     jolt3 = '3d/physics_engine="Jolt Physics"\n'
     fe = [run_test("floor_escape", ["--seed=" + sd, "--fast=" + f, "--floor=0.2", "--ccd=0"], override="[physics]\n" + jolt3) for sd in ("1", "2") for f in ("0", "1")]
     add("Balls around robots stay above the floor (Jolt)", {"passed": all(x.get("passed") for x in fe)},

@@ -175,7 +175,7 @@ static void collect_triangles(Node *p_node, const Transform3D &p_xform, PackedVe
 
 static String obj_from_triangles(const PackedVector3Array &p_verts, const PackedInt32Array &p_faces) {
 	PackedStringArray lines;
-	lines.push_back("# converted by godot_mujoco from a Godot scene");
+	lines.push_back("# converted by godot-mujoco from a Godot scene");
 	for (int i = 0; i < p_verts.size(); i++) {
 		lines.push_back(vformat("v %.9f %.9f %.9f", p_verts[i].x, p_verts[i].y, p_verts[i].z));
 	}

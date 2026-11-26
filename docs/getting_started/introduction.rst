@@ -4,7 +4,7 @@ Introduction
 What it is
 ----------
 
-godot_mujoco is a Godot 4 extension that runs MuJoCo next to Godot's own physics
+godot-mujoco is a Godot 4 extension that runs MuJoCo next to Godot's own physics
 engine. It is a *co-solver*, not a replacement: MuJoCo simulates the robots and
 mechanisms you place as ``MujocoModel3D`` nodes, and Godot's physics engine
 (Jolt by default) keeps simulating everything else. The extension keeps the two

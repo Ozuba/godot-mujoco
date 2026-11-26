@@ -1,4 +1,4 @@
-# U-shaped concave block (godot_mujoco tests)
+# U-shaped concave block (godot-mujoco tests)
 v -0.5 -0.25 0
 v 0.5 -0.25 0
 v -0.5 0.25 0

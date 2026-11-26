@@ -3,6 +3,7 @@
 // Bodies present when the world compiles get exact mirrors compiled in (mujoco_static.cpp). Bodies
 // that appear later take spare mocap bodies from a pool compiled into the world, one per shape, so
 // spawning or freeing Godot bodies never recompiles (a recompile costs ~50 ms per robot).
+#include "mujoco_contact_params.h"
 #include "mujoco_overrides.h"
 #include "mujoco_world_state.h"
 
@@ -199,12 +200,7 @@ void MujocoWorldState::_process_pending_mirrors() {
 // bounding box (SPEC §7.3) until a background recompile compiles the body's exact shapes (D64).
 bool MujocoWorldState::_assign_pool_mirror(CollisionObject3D *co) {
 	Transform3D body_inv = co->get_global_transform().orthonormalized().affine_inverse();
-	double friction = 1.0;
-	if (RigidBody3D *rb = Object::cast_to<RigidBody3D>(co)) {
-		if (rb->get_physics_material_override().is_valid()) {
-			friction = rb->get_physics_material_override()->get_friction();
-		}
-	}
+	ContactParams contact = read_contact_params(co); // material and metadata (D65)
 	Mirror mi;
 	mi.node = ObjectID(co->get_instance_id());
 	mi.rid = co->get_rid();
@@ -296,7 +292,7 @@ bool MujocoWorldState::_assign_pool_mirror(CollisionObject3D *co) {
 		update_geom_bounds(m, ps.geom);
 		m->geom_contype[ps.geom] = (int)mi.layer;
 		m->geom_conaffinity[ps.geom] = (int)mi.mask;
-		m->geom_friction[3 * ps.geom] = friction;
+		apply_contact_params(m, ps.geom, contact); // every field: the spare may carry another body's
 		refresh_body_collision(m, ps.body);
 		if (ps.geom < (int)geom_static.size()) {
 			geom_static[ps.geom] = mi.node; // contacts report the Godot node

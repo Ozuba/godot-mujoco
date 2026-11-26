@@ -272,8 +272,7 @@ public:
 		mjtNum qpos[7], qvel[6];
 		mjtNum mass, inertia[3], ipos[3], iquat[4], gravcomp, invweight[2];
 		mjtNum gsize[3], gpos[3], gquat[4];
-		int contype, conaffinity;
-		mjtNum friction;
+		int contype, conaffinity; // contact parameters are re-read from the body (D65)
 	};
 	RID query_sphere;
 	bool warned_adopt_pool_empty = false;

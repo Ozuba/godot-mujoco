@@ -1,8 +1,8 @@
-# godot_mujoco
+# godot-mujoco
 
-![The godot_mujoco showcase](docs/img/showcase_overview.png)
+![The godot-mujoco showcase](docs/img/showcase_overview.png)
 
-**MuJoCo robots in Godot 4.** godot_mujoco embeds the [MuJoCo](https://mujoco.org) physics engine as a GDExtension.
+**MuJoCo robots in Godot 4.** godot-mujoco embeds the [MuJoCo](https://mujoco.org) physics engine as a GDExtension.
 Robots and mechanisms are MuJoCo models, simulated with MuJoCo's accuracy; the rest of the scene stays ordinary Godot
 physics (Jolt), and the two interact.
 

@@ -1,9 +1,9 @@
-[gd_scene load_steps=8 format=3]
+[gd_scene format=3 uid="uid://dh6bxdg3p55oq"]
 
-[ext_resource type="Script" path="res://main.gd" id="1"]
-[ext_resource type="MujocoModel" path="res://models/menagerie/franka_emika_panda/scene.mjcf" id="2"]
-[ext_resource type="MujocoModel" path="res://models/menagerie/unitree_go2/scene.mjcf" id="3"]
-[ext_resource type="MujocoModel" path="res://models/collada_arm/collada_arm.urdf" id="4"]
+[ext_resource type="Script" uid="uid://cff12js52b7wv" path="res://main.gd" id="1"]
+[ext_resource type="MujocoModel" uid="uid://cg8v6sh3h7ov0" path="res://models/menagerie/franka_emika_panda/scene.mjcf" id="2"]
+[ext_resource type="MujocoModel" uid="uid://bkq3kcj0ew3ha" path="res://models/menagerie/unitree_go2/scene.mjcf" id="3"]
+[ext_resource type="MujocoModel" uid="uid://c3tbmdxjd640x" path="res://models/collada_arm/collada_arm.urdf" id="4"]
 
 [sub_resource type="Environment" id="env"]
 background_mode = 1
@@ -18,40 +18,51 @@ height = 0.05
 [sub_resource type="StandardMaterial3D" id="marker_mat"]
 albedo_color = Color(1, 0.2, 0.2, 1)
 
-[node name="Main" type="Node3D"]
+[node name="Main" type="Node3D" unique_id=66135027]
 script = ExtResource("1")
 
-[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=820957417]
 environment = SubResource("env")
 
-[node name="Sun" type="DirectionalLight3D" parent="."]
+[node name="Sun" type="DirectionalLight3D" parent="." unique_id=1604134258]
 transform = Transform3D(0.866, -0.383, 0.321, 0, 0.643, 0.766, -0.5, -0.663, 0.556, 0, 3, 0)
 shadow_enabled = true
 
-[node name="Camera3D" type="Camera3D" parent="."]
+[node name="Camera3D" type="Camera3D" parent="." unique_id=153271160]
 transform = Transform3D(1, 0, 0, 0, 0.906, 0.423, 0, -0.423, 0.906, 0.2, 1.4, 2.8)
 
-[node name="MujocoWorld" type="MujocoWorld" parent="."]
+[node name="MujocoWorld" type="MujocoWorld" parent="." unique_id=497880400]
 
-[node name="Panda" type="MujocoModel3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.2, 0, 0)
+[node name="Panda" type="MujocoModel3D" parent="." unique_id=1407566281]
 model = ExtResource("2")
 keyframe = "home"
+initial_joint_positions = {
+"finger_joint1": 0.04,
+"joint1": 0.0,
+"joint2": 0.0,
+"joint3": 0.0,
+"joint4": -1.57079
+}
 interaction_radius = 0.05
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.2, 0, 0)
 
-[node name="HandMarker" type="MujocoAttachment3D" parent="Panda"]
+[node name="HandMarker" type="MujocoAttachment3D" parent="Panda" unique_id=268021538]
 body = "hand"
 offset_transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0.11)
+transform = Transform3D(-1, 9.93201e-05, -3.9241342e-17, 3.9268447e-17, 2.7755576e-16, -1, -9.93201e-05, -1, -2.7755576e-16, 0, 0.5145024, -0.5544995)
 
-[node name="Marker" type="MeshInstance3D" parent="Panda/HandMarker"]
+[node name="Marker" type="MeshInstance3D" parent="Panda/HandMarker" unique_id=752901001]
 mesh = SubResource("marker_mesh")
 surface_material_override/0 = SubResource("marker_mat")
 
-[node name="Go2" type="MujocoModel3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.3, 0, 0)
+[node name="Go2" type="MujocoModel3D" parent="." unique_id=720769658]
 model = ExtResource("3")
 keyframe = "home"
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.3, 0.0063643157, 0)
 
-[node name="ColladaArm" type="MujocoModel3D" parent="."]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.6, 0, 0)
+[node name="ColladaArm" type="MujocoModel3D" parent="." unique_id=673429807]
 model = ExtResource("4")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.6, 0.059260428, 0)
+
+[node name="MujocoPerturber" type="MujocoPerturber" parent="." unique_id=641164036]
+camera_path = NodePath("../Camera3D")

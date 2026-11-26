@@ -4,13 +4,13 @@
 [ext_resource type="MujocoModel" uid="uid://c3xrdsb316w12" path="res://models/menagerie/franka_emika_panda/panda.mjcf" id="2_h6p6c"]
 [ext_resource type="MujocoModel" uid="uid://ucchlc7nlgag" path="res://models/menagerie/unitree_go2/go2.mjcf" id="3_2rjw7"]
 [ext_resource type="MujocoModel" uid="uid://bk5pt0jop48uq" path="res://models/crates/crates.mjcf" id="4_2rjw7"]
-[ext_resource type="Script" path="res://stations/terrain_station.gd" id="5_terrain"]
-[ext_resource type="Script" path="res://stations/weld_station.gd" id="6_weld"]
-[ext_resource type="Script" path="res://stations/controller_station.gd" id="7_ctrl"]
-[ext_resource type="Script" path="res://stations/balancer.gd" id="8_bal"]
-[ext_resource type="MujocoModel" path="res://models/humanoid/humanoid.mjcf" id="9_hum"]
-[ext_resource type="MujocoModel" path="res://models/showcase/weld_crate.mjcf" id="10_crate"]
-[ext_resource type="MujocoModel" path="res://models/showcase/cartpole.mjcf" id="11_cp"]
+[ext_resource type="Script" uid="uid://cfisn1bkwdj6g" path="res://stations/terrain_station.gd" id="5_terrain"]
+[ext_resource type="Script" uid="uid://co7hng0uw8k0c" path="res://stations/weld_station.gd" id="6_weld"]
+[ext_resource type="Script" uid="uid://lhnu1vop6xs2" path="res://stations/controller_station.gd" id="7_ctrl"]
+[ext_resource type="Script" uid="uid://btnaqkx0fipuv" path="res://stations/balancer.gd" id="8_bal"]
+[ext_resource type="MujocoModel" uid="uid://ckcvrd1cgd655" path="res://models/humanoid/humanoid.mjcf" id="9_hum"]
+[ext_resource type="MujocoModel" uid="uid://dd7miedi3ilhp" path="res://models/showcase/weld_crate.mjcf" id="10_crate"]
+[ext_resource type="MujocoModel" uid="uid://n1ndpdlacrt5" path="res://models/showcase/cartpole.mjcf" id="11_cp"]
 
 [sub_resource type="Environment" id="env"]
 background_mode = 1
@@ -254,6 +254,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.2, 0, 0)
 model = ExtResource("3_2rjw7")
 keyframe = "home"
 visuals = 1
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.034000933, 0)
 
 [node name="TurnstilePen" type="Node3D" parent="." unique_id=956182925]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.2, 0, 0)
@@ -309,55 +310,57 @@ mesh = SubResource("BoxMesh_vnewv")
 [node name="Hub" type="MeshInstance3D" parent="TurnstilePen/Turnstile" unique_id=1359663683]
 mesh = SubResource("CylinderMesh_jfkl4")
 
-[node name="Perturber" type="MujocoPerturber" parent="."]
+[node name="Perturber" type="MujocoPerturber" parent="." unique_id=1153771606]
 
-[node name="TrimeshTerrain" type="Node3D" parent="."]
+[node name="TrimeshTerrain" type="Node3D" parent="." unique_id=1094367876]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.4, 0, -4.4)
 script = ExtResource("5_terrain")
 
-[node name="Humanoid" type="MujocoModel3D" parent="TrimeshTerrain"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.1, 0.6, 0)
+[node name="Humanoid" type="MujocoModel3D" parent="TrimeshTerrain" unique_id=524865066]
 model = ExtResource("9_hum")
 overrides = {
 "geom/floor/conaffinity": 0,
 "geom/floor/contype": 0,
 "geom/floor/group": 4
 }
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.1, 0.6, 0)
 
-[node name="WeldStation" type="Node3D" parent="."]
+[node name="WeldStation" type="Node3D" parent="." unique_id=759241475]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -4.2)
 script = ExtResource("6_weld")
 
-[node name="Panda" type="MujocoModel3D" parent="WeldStation"]
+[node name="Panda" type="MujocoModel3D" parent="WeldStation" unique_id=387264697]
 model = ExtResource("2_h6p6c")
 keyframe = "home"
 
-[node name="Hand" type="MujocoAttachment3D" parent="WeldStation/Panda"]
+[node name="Hand" type="MujocoAttachment3D" parent="WeldStation/Panda" unique_id=1339965544]
 body = "hand"
+transform = Transform3D(-1, 9.93201e-05, -3.9241342e-17, 3.9268447e-17, 2.7755576e-16, -1, -9.93201e-05, -1, -2.7755576e-16, -5.9396932e-18, 0.6245024, -0.5544996)
 
-[node name="Fingertip" type="MujocoAttachment3D" parent="WeldStation/Panda"]
+[node name="Fingertip" type="MujocoAttachment3D" parent="WeldStation/Panda" unique_id=351211003]
 body = "left_finger"
 contact_monitor = true
+transform = Transform3D(-1, 9.93201e-05, -3.9241342e-17, 3.9268447e-17, 2.7755576e-16, -1, -9.93201e-05, -1, -2.7755576e-16, 3.9728043e-06, 0.56610245, -0.5944996)
 
-[node name="Crate" type="MujocoModel3D" parent="WeldStation"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.276, -0.5)
+[node name="Crate" type="MujocoModel3D" parent="WeldStation" unique_id=1572624334]
 model = ExtResource("10_crate")
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.276, -0.5)
 
-[node name="Weld" type="MujocoWeld3D" parent="WeldStation"]
+[node name="Weld" type="MujocoWeld3D" parent="WeldStation" unique_id=2131923881]
 node_a = NodePath("../Panda/Hand")
 node_b = NodePath("../Crate")
 active = false
 
-[node name="ControllerStation" type="Node3D" parent="."]
+[node name="ControllerStation" type="Node3D" parent="." unique_id=1044440853]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.2, 0, -4.2)
 script = ExtResource("7_ctrl")
 
-[node name="CartPole" type="MujocoModel3D" parent="ControllerStation"]
-transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 0, 0, 0)
+[node name="CartPole" type="MujocoModel3D" parent="ControllerStation" unique_id=1335902725]
 model = ExtResource("11_cp")
+transform = Transform3D(0, 0, -1, 0, 1, 0, 1, 0, 0, 0, 0, 0)
 
-[node name="Balancer" type="MujocoController" parent="ControllerStation/CartPole"]
-script = ExtResource("8_bal")
+[node name="Balancer" type="MujocoController" parent="ControllerStation/CartPole" unique_id=587915287]
 thread_safe = true
+script = ExtResource("8_bal")
 
 [connection signal="contact_started" from="WeldStation/Panda/Fingertip" to="WeldStation" method="_on_fingertip_contact"]

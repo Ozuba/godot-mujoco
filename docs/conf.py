@@ -53,9 +53,9 @@ notfound_context = {
 }
 
 # General information about the project
-project = "godot_mujoco"
+project = "godot-mujoco"
 copyright = (
-    "2026-present Ozuba and godot_mujoco contributors"
+    "2026-present Ozuba and godot-mujoco contributors"
 )
 author = "Ozuba"
 
@@ -69,7 +69,7 @@ if not on_rtd:
     notfound_urls_prefix = ''
 
 # Specify the site name for the Open Graph extension.
-ogp_site_name = "godot_mujoco documentation"
+ogp_site_name = "godot-mujoco documentation"
 
 if not os.getenv("SPHINX_NO_GDSCRIPT"):
     extensions.append("gdscript")
@@ -105,7 +105,7 @@ if env_tags is not None:
 # Language / i18n
 
 supported_languages = {
-    "en": "godot_mujoco %s documentation in English",
+    "en": "godot-mujoco %s documentation in English",
 }
 
 # RTD normalized their language codes to ll-cc (e.g. zh-cn),
@@ -180,7 +180,7 @@ html_title = supported_languages[language] % ( "(" + version + ")" )
 html_context = {
     "display_github": not is_i18n,  # Integrate GitHub
     "github_user": "Ozuba",  # Username
-    "github_repo": "godot_mujoco",  # Repo name
+    "github_repo": "godot-mujoco",  # Repo name
     "github_version": "main",  # Version
     "conf_py_path": "/docs/",  # Path in the checkout to the docs root
     "godot_inject_language_links": True,

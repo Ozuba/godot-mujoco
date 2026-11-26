@@ -818,3 +818,32 @@ an attachment on `link6` reports a dropped box arriving and leaving; deactivatin
 platform within 0.3 mm of the true height; MuJoCo balls dropped on the thin end of a convex wedge (a runtime-spawned
 `AnimatableBody3D`, and a coupled `RigidBody3D`) roll down the slope to the floor, which a bounding box or fitted box
 would have held up.
+
+### D65. Contact parameters of Godot bodies (§6.4, §7.3, §7.5)
+Godot bodies entered MuJoCo with only the material's sliding friction and its bounce (D56). Torsional and
+rolling friction stayed at MuJoCo's defaults with `condim` 3, so they were off, and nothing could change that.
+**Resolution:** optional metadata on the body (`CollisionObject3D`), read by one helper
+(`src/mujoco_contact_params.*`) on every path into MuJoCo: shared statics and compiled mirrors (spec geoms), pool
+mirrors, adoption, the adoption carry across recompiles, and coupling (`mjModel` writes):
+- `mujoco_friction`: float (sliding) or `Vector3` (sliding, torsional, rolling); replaces the material's friction;
+- `mujoco_condim`: 1, 3, 4 or 6;
+- `mujoco_priority`: int; without it, the bounce rule (D56) sets 1 for bouncy bodies and 0 otherwise;
+- `mujoco_solref`: `Vector2`; replaces the bounce mapping;
+- `mujoco_solimp`: `Vector3` or 3 or 5 numbers;
+- `mujoco_margin`, `mujoco_gap`: floats >= 0.
+
+Metadata, like `mujoco_adoption` (§7.5), keeps plain Godot bodies free of addon types. Without metadata the
+result is identical to before. Runtime writes set every contact field of a spare (friction, `condim`, priority,
+`solref`, `solimp`, margin, gap), so a reused spare carries nothing over from its last body. The adoption carry no
+longer stores friction; it re-reads the body on restore, so metadata changed meanwhile is picked up. Metadata
+with a wrong type or value is ignored with one warning per body and key.
+MuJoCo combines the two geoms of a contact: with equal priority, the larger `condim` and the larger value of each
+friction component; otherwise the higher-priority geom's parameters. So torsional or rolling friction on either the
+Godot body or the robot's geom applies to their contacts.
+`tests/contact_meta` runs each path with and without metadata. The ball's own geom has `condim` 3, so any torsional
+or rolling friction comes from the Godot body. After 1 s with / without metadata, the fraction of motion left is:
+shared floor rolling 0.001 / 0.999 and spinning 0.000 / 1.000; a runtime-added `AnimatableBody3D` (pool mirror)
+rolling 0.001 / 0.999; a coupled Godot ball spinning on a MuJoCo slab 0.000 / 1.000; an adopted one 0.000 / 0.960.
+A bouncy floor (priority 1) with metadata leaves 0.002, and invalid metadata behaves like none (0.999) with
+warnings. Adopted bodies are frozen, so their spin is measured from their physics-server transform; an earlier
+version of the test estimated spin from node orientation and read 4× the real rate.

@@ -1,4 +1,4 @@
-// Small helpers shared by the godot_mujoco sources: frame conversions and logging.
+// Small helpers shared by the godot-mujoco sources: frame conversions and logging.
 #pragma once
 
 #include <mujoco/mujoco.h>

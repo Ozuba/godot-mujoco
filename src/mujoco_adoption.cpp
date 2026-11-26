@@ -3,6 +3,7 @@
 // body is frozen and driven from MuJoCo), and handed back when it has left every volume and slowed
 // down. Momentum is carried over exactly, up to Godot's single-precision storage.
 #include "mujoco_model_3d.h"
+#include "mujoco_contact_params.h"
 #include "mujoco_overrides.h"
 #include "mujoco_world.h"
 #include "mujoco_world_state.h"
@@ -367,10 +368,6 @@ static void slot_dynamics(const mjModel *m, const mjData *d, const mjtNum *qpos,
 	mju_add3(v_com, qvel, wxo);
 }
 
-static double body_bounce(RigidBody3D *rb) {
-	return rb && rb->get_physics_material_override().is_valid() ? (double)rb->get_physics_material_override()->get_bounce() : 0.0;
-}
-
 // A Godot rigid body's mass properties and state, in double precision (SPEC §7.5).
 struct GodotBodyState {
 	Frame f; // body origin pose
@@ -554,16 +551,12 @@ bool MujocoWorldState::_adopt(Node *p_body, bool p_report_failure) {
 			place_slot_geom(m, g0 + k, s.geom_local[k], g.P);
 		}
 	}
-	double friction = 1.0;
-	if (rb->get_physics_material_override().is_valid()) {
-		friction = rb->get_physics_material_override()->get_friction();
-	}
+	ContactParams contact = read_contact_params(rb); // material and metadata (D65)
 	ObjectID node_id(rb->get_instance_id());
 	for (int g = g0; g < g0 + gn; g++) {
 		m->geom_contype[g] = (int)rb->get_collision_layer();
 		m->geom_conaffinity[g] = (int)rb->get_collision_mask();
-		m->geom_friction[3 * g] = friction;
-		set_geom_bounce(m, g, body_bounce(rb));
+		apply_contact_params(m, g, contact);
 		if (g < (int)geom_static.size()) {
 			geom_static[g] = node_id; // contacts report the Godot body
 		}
@@ -851,7 +844,6 @@ void MujocoWorldState::_capture_adopted(std::vector<AdoptCarry> &r_carry) const 
 		mju_copy4(c.gquat, m->geom_quat + 4 * g);
 		c.contype = m->geom_contype[g];
 		c.conaffinity = m->geom_conaffinity[g];
-		c.friction = m->geom_friction[3 * g];
 		r_carry.push_back(c);
 	}
 }
@@ -877,6 +869,7 @@ void MujocoWorldState::_restore_adopted(const std::vector<AdoptCarry> &p_carry) 
 		}
 		AdoptSlot &s = adopt_slots[slot];
 		int b = s.body;
+		ContactParams contact = read_contact_params(rb); // re-read: metadata may have changed (D65)
 		set_free_body_mass(m, b, s.dof, c.mass, c.inertia, c.ipos, c.iquat);
 		m->body_gravcomp[b] = c.gravcomp;
 		for (int g = m->body_geomadr[b]; g < m->body_geomadr[b] + m->body_geomnum[b]; g++) {
@@ -890,8 +883,7 @@ void MujocoWorldState::_restore_adopted(const std::vector<AdoptCarry> &p_carry) 
 			}
 			m->geom_contype[g] = c.contype;
 			m->geom_conaffinity[g] = c.conaffinity;
-			m->geom_friction[3 * g] = c.friction;
-			set_geom_bounce(m, g, body_bounce(rb));
+			apply_contact_params(m, g, contact);
 			if (g < (int)geom_static.size()) {
 				geom_static[g] = c.a.node;
 			}
@@ -1164,15 +1156,11 @@ bool MujocoWorldState::_couple(size_t p_mirror) {
 			place_slot_geom(m, s.geom + k, s.geom_local[k], g.P);
 		}
 	}
-	double friction = 1.0;
-	if (rb->get_physics_material_override().is_valid()) {
-		friction = rb->get_physics_material_override()->get_friction();
-	}
+	ContactParams contact = read_contact_params(rb); // material and metadata (D65)
 	for (int sg = s.geom; sg < s.geom + s.geom_count; sg++) {
 		m->geom_contype[sg] = (int)mi.layer;
 		m->geom_conaffinity[sg] = (int)mi.mask;
-		m->geom_friction[3 * sg] = friction;
-		set_geom_bounce(m, sg, body_bounce(rb));
+		apply_contact_params(m, sg, contact);
 		if (sg < (int)geom_static.size()) {
 			geom_static[sg] = mi.node; // contacts report the Godot body
 		}
