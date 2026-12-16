@@ -61,9 +61,9 @@ jobs:
           key: linux-x86_64-deps-${{ hashFiles('thirdparty/fetch.sh') }}
       - name: Build and test
         run: tools/ci.sh 2>&1 | tee ci.log; exit ${PIPESTATUS[0]}
-      - name: Failed rows
+      - name: Failure details
         if: failure()
-        run: grep -E "FAIL|crashed|Error|error:" ci.log | head -40 | sed 's/^/::error::/' || true
+        run: python3 tools/annotate.py ci.log --title "suite"
       - name: Package libraries
         run: tar -czf bin-linux-x86_64.tgz -C addons/godot_mujoco/bin .
       - uses: actions/upload-artifact@v4
@@ -140,13 +140,15 @@ jobs:
           chmod +x ".ci/${{ matrix.godot_bin }}" || true
       - name: Smoke tests
         run: python3 tests/run_all.py --smoke --godot ".ci/${{ matrix.godot_bin }}" 2>&1 | tee smoke.log; exit ${PIPESTATUS[0]}
-      - name: Failed rows
+      - name: Failure details
         if: failure()
         run: |
-          grep -E "FAIL|crashed|ERROR|error" smoke.log | head -40 | sed 's/^/::error::/' || true
+          python3 tools/annotate.py smoke.log --title "smoke"
           # The import pass's own errors (run_all.py doesn't print them).
-          ".ci/${{ matrix.godot_bin }}" --headless --path tests/project --import 2>&1 | grep -iE "error|mujoco|failed" | head -30 | sed 's/^/::warning::import: /' || true
-          ls -la tests/project/models/menagerie/franka_emika_panda | head -20 | sed 's/^/::warning::ls: /' || true
+          ".ci/${{ matrix.godot_bin }}" --headless --path tests/project --import > import.log 2>&1 || true
+          python3 tools/annotate.py import.log --title "import" --pattern "ERROR|MuJoCo|mjcf|failed|Failed"
+          ls -la tests/project/models/menagerie/franka_emika_panda tests/project/models/menagerie/franka_emika_panda/assets > ls.log 2>&1 || true
+          python3 tools/annotate.py ls.log --title "panda files" --pattern "." --max 40
       - name: Package libraries
         run: tar -czf bin-${{ matrix.name }}.tgz -C addons/godot_mujoco/bin .
       - uses: actions/upload-artifact@v4

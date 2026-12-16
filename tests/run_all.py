@@ -25,8 +25,14 @@ def godot(args, cwd=None, timeout=300, env=None):
         out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
         return -1, out + "\n(timed out after %d s)" % timeout
     if p.returncode < 0:
-        CRASHES.append("%s: signal %d" % (" ".join(a for a in args if a.startswith("--test=") or a.startswith("--editor-test") or a in ("--import", "--export-pack")) or args[-1], -p.returncode))
+        what = " ".join(a for a in args if a.startswith("--test=") or a.startswith("--editor-test") or a in ("--import", "--export-pack")) or args[-1]
+        CRASHES.append("%s: signal %d" % (what, -p.returncode))
+        print("Godot died from signal %d (%s); last output:\n%s" % (-p.returncode, " ".join(args), tail(p.stdout + p.stderr, 30)), flush=True)
     return p.returncode, p.stdout + p.stderr
+
+
+def tail(text, n):
+    return "\n".join("    " + l for l in text.splitlines()[-n:])
 
 
 CRASHES = []
@@ -566,7 +572,7 @@ def main():
                             "--smoke=" + os.path.join(run_dir, "smoke.json")], cwd=run_dir, capture_output=True, text=True, timeout=300)
         if p.returncode < 0:
             CRASHES.append("exported demo: signal %d" % -p.returncode)
-        return result_line(p.stdout + p.stderr) or {"passed": False, "error": "no result (exit %d)" % p.returncode}
+        return result_line(p.stdout + p.stderr) or {"passed": False, "error": "no result (exit %d)\n%s" % (p.returncode, tail(p.stdout + p.stderr, 20))}
     r = run_pck()
     r["passed"] = r.get("passed") and not sources and r.get("source_files_present") is False
     add("Exported .pck runs without sources", r, "pck %.1f MB, %d files, %d source files in pck; panda/go2/collada qpos finite, go2 standing at %.3f m" % (
