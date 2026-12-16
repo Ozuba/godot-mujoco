@@ -122,7 +122,11 @@ jobs:
       - name: Fetch dependencies
         run: thirdparty/fetch.sh
       - name: Build
-        run: tools/build.sh all
+        # Windows: clang-cl (MSVC ABI). MSVC skips the dynamic initialization of godot-cpp's unreferenced
+        # inline registration helpers, so engine classes like Control get no instance bindings.
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then export GM_CMAKE_ARGS="-DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl"; fi
+          tools/build.sh all
       - name: Sign (macOS, ad hoc)
         if: runner.os == 'macOS'
         run: |

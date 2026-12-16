@@ -18,13 +18,13 @@ PY = os.path.join(ROOT, ".venv", "bin", "python")
 BIN = os.path.join(ROOT, "addons", "godot_mujoco", "bin")
 
 
-def godot(args, cwd=None, timeout=300, env=None):
+def godot(args, cwd=None, timeout=300, env=None, crash_ok=False):
     try:
         p = subprocess.run([GODOT] + args, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired as e:
         out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
         return -1, out + "\n(timed out after %d s)" % timeout
-    if p.returncode < 0:
+    if p.returncode < 0 and not crash_ok:
         what = " ".join(a for a in args if a.startswith("--test=") or a.startswith("--editor-test") or a in ("--import", "--export-pack")) or args[-1]
         CRASHES.append("%s: signal %d" % (what, -p.returncode))
         print("Godot died from signal %d (%s); last output:\n%s" % (-p.returncode, " ".join(args), tail(p.stdout + p.stderr, 30)), flush=True)
@@ -49,8 +49,10 @@ def result_line(output):
 
 def import_project(path):
     # The first pass on a fresh project only registers the extension; its importers run on the second.
-    for _ in range(2):
-        godot(["--headless", "--path", path, "--import"], timeout=600)
+    # Godot itself aborts at exit after a fresh project's first pass (not in our frames); the second
+    # pass must not crash.
+    for i in range(2):
+        godot(["--headless", "--path", path, "--import"], timeout=600, crash_ok=(i == 0))
 
 
 def debug_library():
@@ -554,7 +556,7 @@ def main():
     exp = os.path.join(work, "export")
     os.makedirs(exp)
     pck = os.path.join(exp, "demo.pck")
-    godot(["--headless", "--path", DEMO, "--export-pack", "Linux", pck], timeout=600)
+    _, export_log = godot(["--headless", "--path", DEMO, "--export-pack", "Linux", pck], timeout=600)
     names = subprocess.run([sys.executable, os.path.join(ROOT, "tests", "pck_list.py"), pck], capture_output=True, text=True).stdout.split()
     sources = [n for n in names if n.rsplit(".", 1)[-1] in ("mjcf", "xml", "urdf", "dae", "obj", "stl")]
     run_dir = os.path.join(work, "run")
@@ -574,6 +576,8 @@ def main():
             CRASHES.append("exported demo: signal %d" % -p.returncode)
         return result_line(p.stdout + p.stderr) or {"passed": False, "error": "no result (exit %d)\n%s" % (p.returncode, tail(p.stdout + p.stderr, 20))}
     r = run_pck()
+    if not r.get("passed"):
+        r["error"] = r.get("error", "failed") + "\n  export log:\n" + tail(export_log, 25)
     r["passed"] = r.get("passed") and not sources and r.get("source_files_present") is False
     add("Exported .pck runs without sources", r, "pck %.1f MB, %d files, %d source files in pck; panda/go2/collada qpos finite, go2 standing at %.3f m" % (
         os.path.getsize(pck) / 1e6, len(names), len(sources), r.get("go2_base_height", 0)) if "go2_base_height" in r else "")
