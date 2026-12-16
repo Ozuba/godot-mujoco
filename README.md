@@ -17,15 +17,17 @@ physics (Jolt), and the two interact.
 
 ## Requirements
 
-Godot 4.7 on Linux x86_64. MuJoCo 4.0.1 ships with the addon.
+Godot 4.7 on Linux (x86_64, arm64), Windows (x86_64) or macOS (universal, 11+). MuJoCo 4.0.1 ships with the addon.
 
 ## Install
 
-Copy `addons/godot_mujoco/` into your project and restart the editor (model files import from the second scan on).
+Download `godot-mujoco-<version>.zip` from the [releases](https://github.com/Ozuba/godot-mujoco/releases) (or the
+latest CI run), copy its `addons/godot_mujoco/` into your project and restart the editor (model files import from
+the second scan on).
 To build it yourself:
 
 ```sh
-thirdparty/fetch.sh   # pinned godot-cpp, MuJoCo and test models
+thirdparty/fetch.sh   # pinned godot-cpp, MuJoCo for this platform, and test models
 tools/build.sh        # writes the libraries into addons/godot_mujoco/bin/
 ```
 
@@ -52,7 +54,8 @@ cloth and a soft body (flex) on a height field, and a mocap crane with rope and 
 
 ## Status
 
-Young and Linux-only. See [known limitations](docs/concepts/limitations.rst).
+Young. CI builds every platform; the full test suite runs on Linux x86_64 and a smoke subset (simulation, import,
+threading, error recovery) on Linux arm64, Windows and macOS. See [known limitations](docs/concepts/limitations.rst).
 
 ## Licences
 

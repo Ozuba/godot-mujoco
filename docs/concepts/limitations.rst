@@ -4,8 +4,11 @@ Known limitations
 Platforms
 ---------
 
-- Only Linux x86_64 is built. The code has no Linux-specific parts beyond the
-  build scripts, but Windows and macOS builds don't exist yet.
+- Linux x86_64 and arm64, Windows x86_64 and macOS (universal) are built. The
+  full test suite (reference comparisons, rendering, editor, exports) runs on
+  Linux x86_64 only; the other platforms run a smoke subset.
+- Windows builds use clang-cl: with MSVC, godot-cpp's engine classes miss their
+  instance bindings (see ``DECISIONS.md`` D79).
 
 Simulation
 ----------

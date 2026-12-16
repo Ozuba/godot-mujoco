@@ -29,3 +29,16 @@ cp "$panda/panda.mjcf" "$panda/panda_scene.mjcf"
 mkdir -p "$PROJECT/models/humanoid"
 cp "$ROOT/thirdparty/models/humanoid.xml" "$PROJECT/models/humanoid/humanoid.mjcf"
 echo "models linked into $PROJECT/models/menagerie"
+# The demo's scenes reference these models by UID, but the models aren't in git: a fresh checkout would import
+# them under new random UIDs, and exports (which follow UIDs) would leave them out. Seed their .import files
+# with the UIDs the scenes use; Godot keeps a UID it finds there.
+pin_uid() {
+  local f="$PROJECT/$1.import"
+  [ -f "$PROJECT/$1" ] && [ ! -f "$f" ] && printf '[remap]\n\nimporter="godot_mujoco.mjcf"\ntype="MujocoModel"\nuid="%s"\n' "$2" > "$f"
+  return 0
+}
+pin_uid models/menagerie/franka_emika_panda/scene.mjcf uid://cg8v6sh3h7ov0
+pin_uid models/menagerie/unitree_go2/scene.mjcf uid://bkq3kcj0ew3ha
+pin_uid models/menagerie/franka_emika_panda/panda.mjcf uid://c3xrdsb316w12
+pin_uid models/menagerie/unitree_go2/go2.mjcf uid://ucchlc7nlgag
+pin_uid models/humanoid/humanoid.mjcf uid://ckcvrd1cgd655

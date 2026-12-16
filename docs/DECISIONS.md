@@ -1131,3 +1131,25 @@ mid-step (`mj_stackAlloc: out of memory`, a too small `arena_size` and a pile of
 with mujoco 4.0.1: 145-195 KiB fail): one `simulation_error`, halted, sim time frozen, qpos equal to the initial
 state, `reset()` resumes; the same with threaded stepping; a pendulum given a 1e12 rad/s velocity twice restarts at its
 `initial_joint_positions` (0.3, MuJoCo's qpos0 is 0) both times, with two bad-state warnings, not halted.
+
+### D79. Linux arm64, Windows and macOS builds; CI and releases
+- `thirdparty/fetch.sh` downloads MuJoCo's official 4.0.1 release for the platform (checksum-verified; macOS: the
+  framework from the dmg, headers copied to `include/mujoco`). `CMakeLists.txt` names libraries after Godot's feature
+  tags (`godot_mujoco.<platform>.<target>.<arch>`), ships `libmujoco.so` / `mujoco.dll` / `mujoco.framework` next to
+  them (rpath `$ORIGIN` / `@loader_path`), and builds macOS universal (arm64 + x86_64, 11.0). Linux arm64 goes in
+  `bin/linux_arm64/`: its `libmujoco.so.4.0.1` has the x86_64 one's name.
+- Windows uses clang-cl (MSVC ABI). Built with MSVC, the editor failed to import models: godot-cpp registers engine
+  classes from an unreferenced `inline static` helper in every class header, MSVC skipped those initializers, and
+  Godot reported "Cannot find instance binding callbacks for class 'Control'" and importer virtuals "must be
+  overridden". clang-cl initializes them like GCC.
+- CI (`.github/workflows/ci.yml`): docs (class reference complete and its RST current, Sphinx with warnings as
+  errors); the full suite on Linux x86_64; build plus `tests/run_all.py --smoke` with the official editor on Linux
+  arm64, Windows and macOS; then one addon zip with every platform's libraries, attached to the run and published as
+  a release for `v*` tags. Libraries travel between jobs as tarballs (artifacts would flatten the framework's
+  symlinks). Failure details become annotations (`tools/annotate.py`): the public API serves those, logs need a login.
+- Fresh checkouts: Godot aborts at exit after a fresh project's first `--import` pass (Godot's own frames); the runner
+  ignores a crash there if the second pass succeeds. The demo's scenes reference the gitignored Menagerie models by
+  UID, so `tests/setup_models.sh` seeds their `.import` files with those UIDs; with fresh random UIDs the export left
+  the models out.
+- The class reference and test runner use the platform's library name; the Windows checkout has the projects' addon
+  symlinks as plain files, and the runner replaces them with a copy.
