@@ -87,7 +87,7 @@ jobs:
             godot: win64.exe.zip
             godot_bin: Godot_v4.7.1-stable_win64_console.exe
           - name: macos-universal
-            os: macos-14
+            os: macos-latest
             godot: macos.universal.zip
             godot_bin: Godot.app/Contents/MacOS/Godot
     name: ${{ matrix.name }}
@@ -142,7 +142,11 @@ jobs:
         run: python3 tests/run_all.py --smoke --godot ".ci/${{ matrix.godot_bin }}" 2>&1 | tee smoke.log; exit ${PIPESTATUS[0]}
       - name: Failed rows
         if: failure()
-        run: grep -E "FAIL|crashed|ERROR|error" smoke.log | head -40 | sed 's/^/::error::/' || true
+        run: |
+          grep -E "FAIL|crashed|ERROR|error" smoke.log | head -40 | sed 's/^/::error::/' || true
+          # The import pass's own errors (run_all.py doesn't print them).
+          ".ci/${{ matrix.godot_bin }}" --headless --path tests/project --import 2>&1 | grep -iE "error|mujoco|failed" | head -30 | sed 's/^/::warning::import: /' || true
+          ls -la tests/project/models/menagerie/franka_emika_panda | head -20 | sed 's/^/::warning::ls: /' || true
       - name: Package libraries
         run: tar -czf bin-${{ matrix.name }}.tgz -C addons/godot_mujoco/bin .
       - uses: actions/upload-artifact@v4

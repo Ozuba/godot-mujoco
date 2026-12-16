@@ -269,8 +269,11 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.2, 0, 0)
 [node name="Go2" type="MujocoModel3D" parent="BallRain" unique_id=201105541]
 model = ExtResource("3_2rjw7")
 keyframe = "home"
+initial_joint_positions = {
+"RR_thigh_joint": 0.802259387075901
+}
 visuals = 1
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.034000933, 0)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.004788637, 0.0042945743, -0.08138803)
 
 [node name="TurnstilePen" type="Node3D" parent="." unique_id=956182925]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.2, 0, 0)
@@ -348,15 +351,23 @@ script = ExtResource("6_weld")
 [node name="Panda" type="MujocoModel3D" parent="WeldStation" unique_id=387264697]
 model = ExtResource("2_h6p6c")
 keyframe = "home"
+initial_joint_positions = {
+"finger_joint2": 0.0,
+"joint3": -0.6359434798359871,
+"joint4": -1.7463717588418721,
+"joint5": -0.27902136091142893,
+"joint7": -2.8973
+}
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.00047558546, 0.0837937, -0.006939888)
 
 [node name="Hand" type="MujocoAttachment3D" parent="WeldStation/Panda" unique_id=1339965544]
 body = "hand"
-transform = Transform3D(-1, 9.93201e-05, -3.9241342e-17, 3.9268447e-17, 2.7755576e-16, -1, -9.93201e-05, -1, -2.7755576e-16, -5.9396932e-18, 0.6245024, -0.5544996)
+transform = Transform3D(-0.088179894, -0.9886253, 0.12183744, 0.2894065, -0.14246497, -0.94654506, 0.95313597, -0.0482057, 0.29867715, 0.3466238, 0.5465043, -0.419899)
 
 [node name="Fingertip" type="MujocoAttachment3D" parent="WeldStation/Panda" unique_id=351211003]
 body = "left_finger"
 contact_monitor = true
-transform = Transform3D(-1, 9.93201e-05, -3.9241342e-17, 3.9268447e-17, 2.7755576e-16, -1, -9.93201e-05, -1, -2.7755576e-16, 3.9728043e-06, 0.56610245, -0.5944996)
+transform = Transform3D(-0.088179894, -0.9886253, 0.12183744, 0.2894065, -0.14246497, -0.94654506, 0.95313597, -0.0482057, 0.29867715, 0.31419408, 0.48552752, -0.40438414)
 
 [node name="Crate" type="MujocoModel3D" parent="WeldStation" unique_id=1572624334]
 model = ExtResource("10_crate")
