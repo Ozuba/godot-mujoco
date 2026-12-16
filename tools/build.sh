@@ -5,10 +5,13 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WHICH="${1:-all}"
-JOBS="${2:-$(nproc)}"
+JOBS="${2:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
 build() {
-  cmake -S "$ROOT" -B "$ROOT/$2" -DGODOTCPP_TARGET="$1" -DCMAKE_BUILD_TYPE=Release >/dev/null
-  cmake --build "$ROOT/$2" --target godot_mujoco -j"$JOBS"
+  local gen=()
+  # Ninja when available (on Windows it's what keeps MSVC builds single-config); existing trees keep theirs.
+  if command -v ninja >/dev/null && [ ! -f "$ROOT/$2/CMakeCache.txt" ]; then gen=(-G Ninja); fi
+  cmake -S "$ROOT" -B "$ROOT/$2" ${gen[@]+"${gen[@]}"} -DGODOTCPP_TARGET="$1" -DCMAKE_BUILD_TYPE=Release ${GM_CMAKE_ARGS:-} >/dev/null
+  cmake --build "$ROOT/$2" --config Release --target godot_mujoco -j"$JOBS"
 }
 case "$WHICH" in
   debug) build template_debug build ;;

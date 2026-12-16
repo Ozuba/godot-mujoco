@@ -1,26 +1,202 @@
 name: CI
+# Every push and pull request: docs, the full test suite on Linux x86_64, and a build plus smoke tests on
+# Linux arm64, Windows and macOS. The addon zip with every platform's libraries is attached to each run;
+# a v* tag also publishes it as a GitHub release.
 on:
   push:
+    branches: ["**"]
+    tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GODOT_VERSION: 4.7.1-stable
+
 jobs:
-  linux:
+  docs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Class reference complete
+        run: python3 tools/check_docs.py
+      - name: Class reference RST up to date
+        run: |
+          cd docs
+          python3 make_rst.py --output classes/ ../doc_classes/
+          git diff --exit-code -- classes/ || { echo "::error::docs/classes is stale: run 'cd docs && python3 make_rst.py --output classes/ ../doc_classes/'"; exit 1; }
+      - name: Sphinx (warnings are errors)
+        run: |
+          pip install -q -r docs/requirements.txt
+          python3 -m sphinx -q -W --keep-going -b html docs docs/_build/html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: docs-html
+          path: docs/_build/html
+          retention-days: 14
+
+  # Full suite: Menagerie comparisons against MuJoCo's Python bindings, rendering, editor, exports.
+  linux-x86_64:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: System packages
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build xvfb libgl1 libvulkan1 mesa-vulkan-drivers unzip
-      - name: Cache third-party and build trees
-        uses: actions/cache@v4
+      - uses: actions/cache@v4
         with:
           path: |
             thirdparty/godot-cpp
             thirdparty/mujoco
             thirdparty/menagerie
             thirdparty/models
-            build
-            build-release
             .ci
-          key: deps-${{ hashFiles('thirdparty/fetch.sh', 'CMakeLists.txt') }}
+          key: linux-x86_64-deps-${{ hashFiles('thirdparty/fetch.sh') }}
       - name: Build and test
-        run: tools/ci.sh
+        run: tools/ci.sh 2>&1 | tee ci.log; exit ${PIPESTATUS[0]}
+      - name: Failure details
+        if: failure()
+        run: python3 tools/annotate.py ci.log --title "suite"
+      - name: Package libraries
+        run: tar -czf bin-linux-x86_64.tgz -C addons/godot_mujoco/bin .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-linux-x86_64
+          path: bin-linux-x86_64.tgz
+          retention-days: 7
+
+  # Build both libraries, then a smoke subset of the suite with the official editor for that platform.
+  platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            godot: linux.arm64.zip
+            godot_bin: Godot_v4.7.1-stable_linux.arm64
+          - name: windows-x86_64
+            os: windows-2022
+            godot: win64.exe.zip
+            godot_bin: Godot_v4.7.1-stable_win64_console.exe
+          - name: macos-universal
+            os: macos-latest
+            godot: macos.universal.zip
+            godot_bin: Godot.app/Contents/MacOS/Godot
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake ninja-build libgl1 unzip
+      - name: macOS packages
+        if: runner.os == 'macOS'
+        run: brew install ninja || true
+      - name: MSVC environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+      - uses: actions/cache@v4
+        with:
+          path: |
+            thirdparty/godot-cpp
+            thirdparty/mujoco
+            thirdparty/menagerie
+            thirdparty/models
+            .ci
+          key: ${{ matrix.name }}-deps-${{ hashFiles('thirdparty/fetch.sh') }}
+      - name: Fetch dependencies
+        run: thirdparty/fetch.sh
+      - name: Build
+        # Windows: clang-cl (MSVC ABI). MSVC skips the dynamic initialization of godot-cpp's unreferenced
+        # inline registration helpers, so engine classes like Control get no instance bindings.
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then export GM_CMAKE_ARGS="-DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl"; fi
+          tools/build.sh all
+      - name: Sign (macOS, ad hoc)
+        if: runner.os == 'macOS'
+        run: |
+          codesign --force --sign - addons/godot_mujoco/bin/*.dylib
+          otool -L addons/godot_mujoco/bin/libgodot_mujoco.macos.template_debug.universal.dylib
+          lipo -info addons/godot_mujoco/bin/libgodot_mujoco.macos.template_debug.universal.dylib
+      - name: Godot editor
+        run: |
+          mkdir -p .ci
+          if [ ! -e ".ci/${{ matrix.godot_bin }}" ]; then
+            curl -sSfL -o .ci/godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_${{ matrix.godot }}"
+            cmake -E chdir .ci cmake -E tar xf godot.zip
+            rm .ci/godot.zip
+          fi
+          chmod +x ".ci/${{ matrix.godot_bin }}" || true
+      - name: Smoke tests
+        run: python3 tests/run_all.py --smoke --godot ".ci/${{ matrix.godot_bin }}" 2>&1 | tee smoke.log; exit ${PIPESTATUS[0]}
+      - name: Failure details
+        if: failure()
+        run: |
+          python3 tools/annotate.py smoke.log --title "smoke"
+          # The import pass's own errors (run_all.py doesn't print them).
+          ".ci/${{ matrix.godot_bin }}" --headless --path tests/project --import > import.log 2>&1 || true
+          python3 tools/annotate.py import.log --title "import" --pattern "ERROR|MuJoCo|mjcf|failed|Failed"
+          ls -la tests/project/models/menagerie/franka_emika_panda tests/project/models/menagerie/franka_emika_panda/assets > ls.log 2>&1 || true
+          python3 tools/annotate.py ls.log --title "panda files" --pattern "." --max 40
+      - name: Package libraries
+        run: tar -czf bin-${{ matrix.name }}.tgz -C addons/godot_mujoco/bin .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.name }}
+          path: bin-${{ matrix.name }}.tgz
+          retention-days: 7
+
+  # The addon with every platform's libraries. Tarballs between jobs keep the macOS framework's symlinks.
+  package:
+    needs: [docs, linux-x86_64, platforms]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: dist-bin
+          merge-multiple: true
+      - name: Assemble
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$GITHUB_REF" == refs/tags/v* ]] || version="$(git rev-parse --short HEAD)"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          mkdir -p dist/godot-mujoco
+          cp -R addons dist/godot-mujoco/
+          mkdir -p dist/godot-mujoco/addons/godot_mujoco/bin  # only build output goes there: not in git
+          for t in dist-bin/*.tgz; do tar -xzf "$t" -C dist/godot-mujoco/addons/godot_mujoco/bin; done
+          cp README.md dist/godot-mujoco/
+          ls -la dist/godot-mujoco/addons/godot_mujoco/bin dist/godot-mujoco/addons/godot_mujoco/bin/linux_arm64
+          # Every library the .gdextension names is in the package.
+          grep -oE 'res://addons/godot_mujoco/bin/[^"]+' addons/godot_mujoco/godot_mujoco.gdextension | sort -u | while read -r p; do
+            test -e "dist/godot-mujoco/${p#res://}" || { echo "::error::missing from the package: $p"; exit 1; }
+          done
+          (cd dist/godot-mujoco && zip -qry "../godot-mujoco-$version.zip" addons README.md)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: godot-mujoco-${{ env.VERSION }}
+          path: dist/godot-mujoco-${{ env.VERSION }}.zip
+      - name: GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/godot-mujoco-${{ env.VERSION }}.zip
+          generate_release_notes: true

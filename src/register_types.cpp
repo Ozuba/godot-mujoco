@@ -1,3 +1,4 @@
+#include "mj_guard.h"
 #include "mj_util.h"
 #include "mujoco_attachment_3d.h"
 #include "mujoco_controller.h"
@@ -23,25 +24,6 @@ using namespace godot;
 
 namespace godot_mujoco {
 
-static void mj_warning_handler(const char *msg) {
-	// Attach conflicts (e.g. a model <option> replaced by the world settings) are expected and
-	// reported by the world itself (SPEC §5.5).
-	if (strstr(msg, "Attach conflict")) {
-		UtilityFunctions::print_verbose("MuJoCo: ", String::utf8(msg));
-		return;
-	}
-	UtilityFunctions::push_warning("MuJoCo: ", String::utf8(msg));
-}
-
-static void mj_error_handler(const char *msg) {
-	UtilityFunctions::push_error("MuJoCo error: ", String::utf8(msg));
-}
-
-void install_mujoco_log_handlers() {
-	mju_user_warning = mj_warning_handler;
-	mju_user_error = mj_error_handler;
-}
-
 void register_editor_types();
 void unregister_editor_types();
 
@@ -54,7 +36,7 @@ static void initialize_godot_mujoco(ModuleInitializationLevel p_level) {
 		if (mj_version() != mjVERSION_HEADER) {
 			UtilityFunctions::push_error(vformat("godot-mujoco was built for MuJoCo %d but loaded libmujoco %s; rebuild the extension.", mjVERSION_HEADER, mj_versionString()));
 		}
-		install_mujoco_log_handlers();
+		install_mujoco_log_handler();
 		GDREGISTER_INTERNAL_CLASS(MujocoServer);
 		GDREGISTER_CLASS(MujocoModel);
 		register_spec_classes();

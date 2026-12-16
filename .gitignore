@@ -7,6 +7,12 @@
 /build-release/
 /.ci/
 /addons/godot_mujoco/bin/*.so*
+/addons/godot_mujoco/bin/*.dll
+/addons/godot_mujoco/bin/*.dylib
+/addons/godot_mujoco/bin/mujoco.framework/
+/addons/godot_mujoco/bin/linux_arm64/
+/dist/
+/thirdparty/.mujoco-dmg/
 /addons/godot_mujoco/bin/LICENSE*
 /addons/godot_mujoco/bin/NOTICE*
 # Python venv for reference runs

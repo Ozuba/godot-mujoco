@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Runs every M1 acceptance test (SPEC §13) and prints a pass/fail table with the measured numbers.
 
-usage: tests/run_all.py [--godot PATH] [--skip-render] [--keep]
+usage: tests/run_all.py [--godot PATH] [--skip-render] [--keep] [--smoke]
   --godot        Godot 4.7 editor binary (default: $GODOT, then godot on PATH)
   --skip-render  skip the windowed rendering check (it needs a display)
   --keep         keep the work directory (screenshot, trajectories, exported pck)
+  --smoke        a platform check: a few simulation, import and error-recovery tests, without the
+                 reference venv, demo, exports or editor (CI on Windows and macOS)
 Prerequisites: thirdparty/fetch.sh, and the extension built (see README.md).
 """
-import argparse, json, os, shutil, subprocess, sys, tempfile, time
+import argparse, json, os, platform, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROJECT = os.path.join(ROOT, "tests", "project")
@@ -16,18 +18,26 @@ PY = os.path.join(ROOT, ".venv", "bin", "python")
 BIN = os.path.join(ROOT, "addons", "godot_mujoco", "bin")
 
 
-def godot(args, cwd=None, timeout=300, env=None):
+def godot(args, cwd=None, timeout=300, env=None, crash_ok=False):
     try:
         p = subprocess.run([GODOT] + args, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
     except subprocess.TimeoutExpired as e:
         out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
         return -1, out + "\n(timed out after %d s)" % timeout
-    if p.returncode < 0:
-        CRASHES.append("%s: signal %d" % (" ".join(a for a in args if a.startswith("--test=") or a.startswith("--editor-test") or a in ("--import", "--export-pack")) or args[-1], -p.returncode))
+    if p.returncode < 0 and not crash_ok:
+        what = " ".join(a for a in args if a.startswith("--test=") or a.startswith("--editor-test") or a in ("--import", "--export-pack")) or args[-1]
+        CRASHES.append("%s: signal %d" % (what, -p.returncode))
+        print("Godot died from signal %d (%s); last output:\n%s" % (-p.returncode, " ".join(args), tail(p.stdout + p.stderr, 30)), flush=True)
     return p.returncode, p.stdout + p.stderr
 
 
+def tail(text, n):
+    return "\n".join("    " + l for l in text.splitlines()[-n:])
+
+
 CRASHES = []
+# On Windows, plain "bash" would find System32's WSL launcher before Git's bash.
+BASH = shutil.which("bash") or "bash"
 
 
 def result_line(output):
@@ -39,8 +49,32 @@ def result_line(output):
 
 def import_project(path):
     # The first pass on a fresh project only registers the extension; its importers run on the second.
-    for _ in range(2):
-        godot(["--headless", "--path", path, "--import"], timeout=600)
+    # Godot itself aborts at exit after a fresh project's first pass (not in our frames); the second
+    # pass must not crash.
+    for i in range(2):
+        godot(["--headless", "--path", path, "--import"], timeout=600, crash_ok=(i == 0))
+
+
+def debug_library():
+    """The debug library the editor loads on this platform (see godot_mujoco.gdextension)."""
+    if sys.platform == "win32":
+        return "godot_mujoco.windows.template_debug.x86_64.dll"
+    if sys.platform == "darwin":
+        return "libgodot_mujoco.macos.template_debug.universal.dylib"
+    if platform.machine().lower() in ("aarch64", "arm64"):
+        return "linux_arm64/libgodot_mujoco.linux.template_debug.arm64.so"
+    return "libgodot_mujoco.linux.template_debug.x86_64.so"
+
+
+def ensure_addon_link(project):
+    """Git checks the projects' addon symlinks out as plain files where symlinks aren't available
+    (Windows): put a copy of the addon there instead."""
+    link = os.path.join(project, "addons", "godot_mujoco")
+    if os.path.isdir(link):
+        return
+    if os.path.lexists(link):
+        os.remove(link)
+    shutil.copytree(os.path.join(ROOT, "addons", "godot_mujoco"), link)
 
 
 def run_test(name, extra=(), override=None, display=False):
@@ -163,12 +197,14 @@ def main():
     ap.add_argument("--godot", default=os.environ.get("GODOT") or shutil.which("godot"))
     ap.add_argument("--skip-render", action="store_true")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--smoke", action="store_true")
     a = ap.parse_args()
     GODOT = a.godot
     if not GODOT or not os.path.exists(GODOT):
         sys.exit("Godot binary not found: pass --godot or set $GODOT")
-    if not os.path.exists(os.path.join(BIN, "libgodot_mujoco.linux.template_debug.x86_64.so")):
-        sys.exit("extension not built: see README.md")
+    GODOT = os.path.abspath(GODOT)
+    if not os.path.exists(os.path.join(BIN, debug_library())):
+        sys.exit("extension not built (%s missing): see README.md" % debug_library())
 
     work = tempfile.mkdtemp(prefix="godot_mujoco_tests_")
     rows = []  # (name, passed, measured)
@@ -183,11 +219,47 @@ def main():
         if not r.get("passed") and "error" in r:
             print(r["error"])
 
+    def summarize():
+        print()
+        w = max(len(n) for n, _, _ in rows)
+        print("%-*s  %-6s  %s" % (w, "Test", "Result", "Measured"))
+        print("-" * (w + 60))
+        for n, ok, m in rows:
+            print("%-*s  %-6s  %s" % (w, n, "SKIP" if ok is None else ("PASS" if ok else "FAIL"), m))
+        failed = [n for n, ok, _ in rows if ok is False]
+        print("-" * (w + 60))
+        print("%d passed, %d failed, %d skipped in %.0f s." % (
+            sum(1 for _, ok, _ in rows if ok), len(failed), sum(1 for _, ok, _ in rows if ok is None), time.time() - t0))
+        if CRASHES:
+            # A crash after the result line (e.g. on exit) still fails the suite.
+            print("Godot crashed (%d): %s" % (len(CRASHES), "; ".join(CRASHES)))
+        if a.keep:
+            print("Artifacts kept in " + work)
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+        sys.exit(1 if failed or CRASHES else 0)
+
     t0 = time.time()
     print("Preparing projects ...", flush=True)
-    subprocess.run([os.path.join(ROOT, "tests", "setup_models.sh"), PROJECT], check=True, capture_output=True)
-    subprocess.run([os.path.join(ROOT, "tests", "setup_models.sh"), DEMO], check=True, capture_output=True)
+    ensure_addon_link(PROJECT)
+    subprocess.run([BASH, os.path.join(ROOT, "tests", "setup_models.sh"), PROJECT], check=True, capture_output=True)
     import_project(PROJECT)
+    if a.smoke:
+        print("Running smoke tests ...", flush=True)
+        r = run_test("pendulum")
+        add("Pendulum period (< 0.5%)", r, "T=%.6f s, error %.4f%%" % (r.get("period", 0), 100 * r.get("rel_error", 1)) if "period" in r else "")
+        r = run_test("import_models")
+        add("Models import, build visuals, simulate", r, "")
+        r = run_test("api")
+        add("Handles and instance API", r, "")
+        r = run_test("threaded")
+        add("Threaded stepping = unthreaded + 1 tick lag", r, "max diff %s" % r.get("max_diff") if "max_diff" in r else "")
+        for case in ("fatal", "fatal_threaded", "diverge"):
+            r = run_test("sim_errors", ["--case=" + case])
+            add("MuJoCo errors: " + case, r, r.get("error_message", "")[:60])
+        summarize()
+    ensure_addon_link(DEMO)
+    subprocess.run([BASH, os.path.join(ROOT, "tests", "setup_models.sh"), DEMO], check=True, capture_output=True)
     import_project(DEMO)
 
     print("Running tests ...", flush=True)
@@ -446,6 +518,17 @@ def main():
     add("M6 threaded stepping = unthreaded + 1 tick lag", r, "bit identical with one tick of lag: %s (max diff %s); main-thread tick %.0f us threaded vs %.0f us" % (
         r.get("identical_with_one_tick_lag"), r.get("max_diff"), r.get("median_main_thread_tick_us_threaded", 0), r.get("median_main_thread_tick_us_unthreaded", 0)) if "max_diff" in r else "")
 
+    # D78: MuJoCo errors halt the world instead of crashing; divergence restarts it from the initial state.
+    for case, label in (("fatal", "MuJoCo error: reset, halt, resume"), ("fatal_threaded", "MuJoCo error on the worker thread"),
+                        ("diverge", "Divergence restarts from initial state")):
+        r = run_test("sim_errors", ["--case=" + case])
+        if case == "diverge":
+            m = "2 resets detected, restarted at %.4f rad (initial 0.3, MuJoCo's qpos0 is 0)" % r.get("position_3", 0) if "position_3" in r else ""
+        else:
+            m = "'%s...', state reset (max qpos diff %.0e), halted, resumed by reset()" % (
+                r.get("error_message", "")[:40], r.get("qpos_reset_error", 1)) if "error_message" in r else ""
+        add(label, r, m)
+
     out = os.path.join(work, "editor.json")
     code, log = godot(["--headless", "-e", "--path", PROJECT, "--audio-driver", "Dummy", "--", "--editor-test=" + out], timeout=120)
     r = result_line(log) or {"passed": False, "error": "no result (exit %d)" % code}
@@ -473,7 +556,7 @@ def main():
     exp = os.path.join(work, "export")
     os.makedirs(exp)
     pck = os.path.join(exp, "demo.pck")
-    godot(["--headless", "--path", DEMO, "--export-pack", "Linux", pck], timeout=600)
+    _, export_log = godot(["--headless", "--path", DEMO, "--export-pack", "Linux", pck], timeout=600)
     names = subprocess.run([sys.executable, os.path.join(ROOT, "tests", "pck_list.py"), pck], capture_output=True, text=True).stdout.split()
     sources = [n for n in names if n.rsplit(".", 1)[-1] in ("mjcf", "xml", "urdf", "dae", "obj", "stl")]
     run_dir = os.path.join(work, "run")
@@ -491,8 +574,10 @@ def main():
                             "--smoke=" + os.path.join(run_dir, "smoke.json")], cwd=run_dir, capture_output=True, text=True, timeout=300)
         if p.returncode < 0:
             CRASHES.append("exported demo: signal %d" % -p.returncode)
-        return result_line(p.stdout + p.stderr) or {"passed": False, "error": "no result (exit %d)" % p.returncode}
+        return result_line(p.stdout + p.stderr) or {"passed": False, "error": "no result (exit %d)\n%s" % (p.returncode, tail(p.stdout + p.stderr, 20))}
     r = run_pck()
+    if not r.get("passed"):
+        r["error"] = r.get("error", "failed") + "\n  export log:\n" + tail(export_log, 25)
     r["passed"] = r.get("passed") and not sources and r.get("source_files_present") is False
     add("Exported .pck runs without sources", r, "pck %.1f MB, %d files, %d source files in pck; panda/go2/collada qpos finite, go2 standing at %.3f m" % (
         os.path.getsize(pck) / 1e6, len(names), len(sources), r.get("go2_base_height", 0)) if "go2_base_height" in r else "")
@@ -523,24 +608,7 @@ def main():
     else:
         add("Release export (official template) runs", {"skip": True}, "export templates not installed")
 
-    print()
-    w = max(len(n) for n, _, _ in rows)
-    print("%-*s  %-6s  %s" % (w, "Test", "Result", "Measured"))
-    print("-" * (w + 60))
-    for n, ok, m in rows:
-        print("%-*s  %-6s  %s" % (w, n, "SKIP" if ok is None else ("PASS" if ok else "FAIL"), m))
-    failed = [n for n, ok, _ in rows if ok is False]
-    print("-" * (w + 60))
-    print("%d passed, %d failed, %d skipped in %.0f s." % (
-        sum(1 for _, ok, _ in rows if ok), len(failed), sum(1 for _, ok, _ in rows if ok is None), time.time() - t0))
-    if CRASHES:
-        # A crash after the result line (e.g. on exit) still fails the suite.
-        print("Godot crashed (%d): %s" % (len(CRASHES), "; ".join(CRASHES)))
-    if a.keep:
-        print("Artifacts kept in " + work)
-    else:
-        shutil.rmtree(work, ignore_errors=True)
-    sys.exit(1 if failed or CRASHES else 0)
+    summarize()
 
 
 if __name__ == "__main__":

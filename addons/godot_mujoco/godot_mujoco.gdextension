@@ -6,10 +6,18 @@ reloadable = false
 [libraries]
 linux.debug.x86_64 = "res://addons/godot_mujoco/bin/libgodot_mujoco.linux.template_debug.x86_64.so"
 linux.release.x86_64 = "res://addons/godot_mujoco/bin/libgodot_mujoco.linux.template_release.x86_64.so"
+linux.debug.arm64 = "res://addons/godot_mujoco/bin/linux_arm64/libgodot_mujoco.linux.template_debug.arm64.so"
+linux.release.arm64 = "res://addons/godot_mujoco/bin/linux_arm64/libgodot_mujoco.linux.template_release.arm64.so"
+windows.debug.x86_64 = "res://addons/godot_mujoco/bin/godot_mujoco.windows.template_debug.x86_64.dll"
+windows.release.x86_64 = "res://addons/godot_mujoco/bin/godot_mujoco.windows.template_release.x86_64.dll"
+macos.debug = "res://addons/godot_mujoco/bin/libgodot_mujoco.macos.template_debug.universal.dylib"
+macos.release = "res://addons/godot_mujoco/bin/libgodot_mujoco.macos.template_release.universal.dylib"
 
 [dependencies]
-linux.debug.x86_64 = { "res://addons/godot_mujoco/bin/libmujoco.so.4.0.1" : "" }
-linux.release.x86_64 = { "res://addons/godot_mujoco/bin/libmujoco.so.4.0.1" : "" }
+linux.x86_64 = { "res://addons/godot_mujoco/bin/libmujoco.so.4.0.1" : "" }
+linux.arm64 = { "res://addons/godot_mujoco/bin/linux_arm64/libmujoco.so.4.0.1" : "" }
+windows.x86_64 = { "res://addons/godot_mujoco/bin/mujoco.dll" : "" }
+macos = { "res://addons/godot_mujoco/bin/mujoco.framework" : "Contents/Frameworks" }
 
 [icons]
 MujocoWorld = "res://addons/godot_mujoco/icons/MujocoWorld.svg"

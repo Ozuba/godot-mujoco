@@ -48,6 +48,15 @@ public:
 		DEBUG_BODY_FRAMES = 256,
 		DEBUG_SITES = 512,
 	};
+	enum Warning {
+		WARNING_INERTIA = mjWARN_INERTIA,
+		WARNING_CONTACT_FULL = mjWARN_CONTACTFULL,
+		WARNING_CONSTRAINT_FULL = mjWARN_CNSTRFULL,
+		WARNING_BAD_QPOS = mjWARN_BADQPOS,
+		WARNING_BAD_QVEL = mjWARN_BADQVEL,
+		WARNING_BAD_QACC = mjWARN_BADQACC,
+		WARNING_BAD_CTRL = mjWARN_BADCTRL,
+	};
 	enum StepMode {
 		STEP_MODE_PHYSICS_TICK = 0,
 		STEP_MODE_MANUAL = 1,
@@ -148,6 +157,9 @@ public:
 	PackedByteArray save_state();
 	Error load_state(const PackedByteArray &p_state);
 	void reset();
+	bool is_halted() const;
+	String get_last_simulation_error() const;
+	int64_t get_warning_count(Warning p_warning) const;
 	PackedStringArray _get_configuration_warnings() const override;
 };
 
@@ -157,4 +169,5 @@ VARIANT_ENUM_CAST(godot_mujoco::MujocoWorld::Integrator);
 VARIANT_ENUM_CAST(godot_mujoco::MujocoWorld::Solver);
 VARIANT_ENUM_CAST(godot_mujoco::MujocoWorld::Cone);
 VARIANT_ENUM_CAST(godot_mujoco::MujocoWorld::StepMode);
+VARIANT_ENUM_CAST(godot_mujoco::MujocoWorld::Warning);
 VARIANT_BITFIELD_CAST(godot_mujoco::MujocoWorld::DebugDraw);

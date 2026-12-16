@@ -140,6 +140,14 @@ public:
 	double last_compile_msec = 0.0;
 	int64_t recompiles = 0;
 	bool warned_short_tick = false;
+
+	// MuJoCo errors and warnings during stepping (DECISIONS.md D78).
+	bool halted = false; // a MuJoCo error stopped the world; reset(), load_state() or a recompile resume it
+	String step_error; // a failed guarded step's message (set on the worker in threaded mode)
+	String last_simulation_error;
+	int64_t simulation_errors = 0;
+	int warnings_new[mjNWARNING] = {}; // since the last report (the worker adds to it)
+	int64_t warnings_total[mjNWARNING] = {};
 	HashMap<String, bool> warned_options;
 
 	// Bodies with contact_monitor on (SPEC §5.4).
@@ -423,6 +431,7 @@ public:
 	void apply_initial_state(InstanceBinding &b, const String &p_keyframe, bool p_zero_velocity);
 	void teleport_instance(InstanceBinding &b, const Transform3D &p_transform);
 	void forward();
+	void resume(); // clears halted (D78)
 	double get_sim_time() const { return d ? d->time : 0.0; }
 	Error save_mjcf(const String &p_path);
 	PackedByteArray save_state();
@@ -478,6 +487,13 @@ private:
 	void _update_gravity();
 	bool _should_step() const;
 	void _advance(int p_substeps);
+	bool _step_substeps(mjData *p_data, int p_substeps);
+	bool _forward_guarded(mjData *p_data);
+	bool _report_step_problems();
+	String forward_error; // a failed main-thread mj_forward outside a tick, reported by the next one
+	void _forward_main();
+	void _report_pending();
+	void _restart_from_initial_state();
 	void _update_contacts();
 	uint64_t _signature() const;
 	bool _nested_frame(const InstanceBinding &b, Frame &r_frame) const;

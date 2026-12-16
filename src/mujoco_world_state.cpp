@@ -1,5 +1,7 @@
 #include "mujoco_world_state.h"
 
+#include "mj_guard.h"
+
 #include "mujoco_attachment_3d.h"
 #include "mujoco_controller.h"
 #include "mujoco_handles.h"
@@ -178,6 +180,7 @@ thread_local mjData *g_step_data = nullptr; // the data being stepped on this th
 
 static void control_callback(const mjModel *m, mjData *d) {
 	if (g_stepping && g_stepping->m == m && g_step_data == d) {
+		MjGuardSuspend suspend; // controllers are user code: a MuJoCo error can't longjmp over them (D78)
 		g_stepping->run_controllers();
 	}
 }
@@ -440,7 +443,7 @@ void MujocoWorldState::initial_state_changed(MujocoModel3D *p_node) {
 		return;
 	}
 	apply_initial_state(*b, p_node->get_keyframe(), true);
-	mj_forward(m, d);
+	_forward_main();
 	write_back();
 }
 
@@ -533,7 +536,7 @@ void MujocoWorldState::_update_gravity() {
 }
 
 bool MujocoWorldState::_should_step() const {
-	if (settings.paused) {
+	if (settings.paused || halted) {
 		return false;
 	}
 	SceneTree *tree = MujocoServer::get_singleton()->get_tree();
@@ -1589,7 +1592,8 @@ void MujocoWorldState::_finish_compile() {
 		}
 	}
 	d->time = old_time;
-	mj_forward(m, d);
+	halted = false; // a recompile resumes a world a MuJoCo error halted (D78)
+	_forward_main();
 
 	generation++;
 	recompiles++;
@@ -1832,13 +1836,13 @@ void MujocoWorldState::_apply_moves(bool p_editor) {
 		}
 	}
 	if (any && p_editor) {
-		mj_forward(m, d);
+		_forward_main();
 	}
 }
 
 void MujocoWorldState::forward() {
 	if (m && d && !in_step && !g_step_data) {
-		mj_forward(m, d);
+		_forward_main();
 		if (d_back && state_dirty) {
 			// A state write from the main thread (threaded mode): the simulation continues from it.
 			wait_step();
@@ -1860,6 +1864,7 @@ void MujocoWorldState::_physics_tick(double p_delta) {
 	if (!ensure_compiled()) {
 		return;
 	}
+	_report_pending();
 	if (settings.step_mode != 0 || !_should_step()) {
 		return;
 	}
@@ -1895,6 +1900,10 @@ void MujocoWorldState::manual_step(int p_substeps) {
 	if (!ensure_compiled()) {
 		return;
 	}
+	_report_pending();
+	if (halted) { // reported once, by simulation_error (D78)
+		return;
+	}
 	_process_pending_mirrors();
 	_apply_moves(false);
 	_adoption_pass();
@@ -1910,6 +1919,140 @@ void MujocoWorldState::manual_step(int p_substeps) {
 	_advance(n);
 }
 
+// Substeps of one tick on p_data, guarded (D78): false if MuJoCo raised an error, whose message is
+// then in step_error. Runs on the worker in threaded mode. New MuJoCo warnings go to warnings_new.
+bool MujocoWorldState::_step_substeps(mjData *p_data, int p_substeps) {
+	// The divergence warnings come with MuJoCo's automatic reset, which zeroes the counters before
+	// counting the new one; zeroing them first makes every occurrence count (and log).
+	int before[mjNWARNING];
+	for (int k = 0; k < mjNWARNING; k++) {
+		if (k == mjWARN_BADQPOS || k == mjWARN_BADQVEL || k == mjWARN_BADQACC) {
+			p_data->warning[k].number = 0;
+		}
+		before[k] = p_data->warning[k].number;
+	}
+	const double dt = m->opt.timestep;
+	bool ok = mj_guard([&]() {
+		for (int i = 0; i < p_substeps; i++) {
+			_place_mirrors(p_data, i * dt);
+			mj_step(m, p_data);
+			_accumulate_static_impulses(p_data);
+		}
+	});
+	if (ok) {
+		_place_mirrors(p_data, p_substeps * dt);
+	} else {
+		step_error = String::utf8(mj_guard_message());
+	}
+	for (int k = 0; k < mjNWARNING; k++) {
+		int now = p_data->warning[k].number;
+		warnings_new[k] += now >= before[k] ? now - before[k] : now; // lower: data was reset
+	}
+	return ok;
+}
+
+bool MujocoWorldState::_forward_guarded(mjData *p_data) {
+	if (mj_guard([&]() { mj_forward(m, p_data); })) {
+		return true;
+	}
+	step_error = String::utf8(mj_guard_message());
+	return false;
+}
+
+// After a tick, on the main thread with the worker joined: a MuJoCo error halts the world and a
+// divergence (MuJoCo's own reset to qpos0) restarts it from the instances' initial states; both
+// emit signals. True if the state was restarted.
+bool MujocoWorldState::_report_step_problems() {
+	bool failed = !step_error.is_empty();
+	bool diverged = warnings_new[mjWARN_BADQPOS] || warnings_new[mjWARN_BADQVEL] || warnings_new[mjWARN_BADQACC];
+	if (failed) {
+		halted = true;
+		simulation_errors++;
+		last_simulation_error = step_error;
+		step_error = String();
+		UtilityFunctions::push_error("MuJoCo error: ", last_simulation_error,
+				"\nThe MuJoCo world was reset to its initial state and halted; MujocoWorld.reset() resumes it.");
+	}
+	if (failed || diverged) {
+		_restart_from_initial_state();
+	}
+	int counts[mjNWARNING];
+	for (int k = 0; k < mjNWARNING; k++) {
+		counts[k] = warnings_new[k];
+		warnings_total[k] += counts[k];
+		warnings_new[k] = 0;
+	}
+	if (world_node) {
+		for (int k = 0; k < mjNWARNING; k++) {
+			if (counts[k] > 0) {
+				world_node->emit_signal("simulation_warning", k, counts[k]);
+			}
+		}
+		if (failed) {
+			world_node->emit_signal("simulation_error", last_simulation_error);
+		}
+	}
+	return failed || diverged;
+}
+
+// Every instance back to its keyframe or initial joint positions, adopted bodies handed back to
+// Godot and coupling ended: the state after a compile. MuJoCo's own reset (qpos0) ignores
+// instance placement and keyframes.
+void MujocoWorldState::_restart_from_initial_state() {
+	if (!m || !d) {
+		return;
+	}
+	_uncouple_all();
+	while (!adopted.empty()) {
+		_release_index(adopted.size() - 1, true);
+	}
+	double t = d->time;
+	mj_resetData(m, d);
+	for (InstanceBinding &b : bindings) {
+		if (b.node) {
+			apply_initial_state(b, b.node->get_keyframe(), true);
+		}
+	}
+	d->time = t;
+	if (!_forward_guarded(d)) {
+		step_error = String(); // already halted for this error; the state is reset regardless
+	}
+	if (d_back) {
+		mj_copyData(d_back, m, d);
+	}
+}
+
+void MujocoWorldState::resume() {
+	halted = false;
+}
+
+// mj_forward on the main thread outside a tick (state writes, moves, compiles), guarded. A failure
+// is reported by the next physics tick; the editor doesn't tick, so it's logged there at once.
+void MujocoWorldState::_forward_main() {
+	if (mj_guard([&]() { mj_forward(m, d); })) {
+		return;
+	}
+	String msg = String::utf8(mj_guard_message());
+	if (Engine::get_singleton()->is_editor_hint()) {
+		UtilityFunctions::push_error("MuJoCo error: ", msg);
+	} else if (forward_error.is_empty()) {
+		forward_error = msg;
+	}
+}
+
+void MujocoWorldState::_report_pending() {
+	if (forward_error.is_empty()) {
+		return;
+	}
+	wait_step();
+	if (step_error.is_empty()) {
+		step_error = forward_error;
+	}
+	forward_error = String();
+	_report_step_problems();
+	write_back();
+}
+
 void MujocoWorldState::_advance(int p_substeps) {
 	_update_gravity();
 	uint64_t t0 = Time::get_singleton()->get_ticks_usec();
@@ -1920,12 +2063,7 @@ void MujocoWorldState::_advance(int p_substeps) {
 	g_step_data = d;
 	_read_mirrors();
 	_couple_begin(d);
-	for (int i = 0; i < p_substeps; i++) {
-		_place_mirrors(d, i * m->opt.timestep);
-		mj_step(m, d);
-		_accumulate_static_impulses(d);
-	}
-	_place_mirrors(d, p_substeps * m->opt.timestep);
+	bool ok = _step_substeps(d, p_substeps);
 	g_stepping = prev;
 	g_step_data = prev_data;
 	in_step = false;
@@ -1937,10 +2075,11 @@ void MujocoWorldState::_advance(int p_substeps) {
 	// them for the integrated state so write-back, handles and sensors agree with qpos (SPEC
 	// §7.1 point 5). mj_forward doesn't change the state or the warm start, and controllers
 	// don't run in it, so the trajectory is unaffected.
-	if (p_substeps > 0) {
-		mj_forward(m, d);
+	if (ok && p_substeps > 0) {
+		_forward_guarded(d);
 	}
-	_couple_end(d, p_substeps);
+	bool restarted = _report_step_problems();
+	_couple_end(d, restarted ? 0 : p_substeps);
 	_drive_adopted();
 	// Applied forces act for one tick, like RigidBody3D.apply_force (SPEC §5.4).
 	mju_zero(d->xfrc_applied, 6 * m->nbody);
@@ -2523,6 +2662,7 @@ Error MujocoWorldState::load_state(const PackedByteArray &p_state) {
 	accumulator = h.accumulator;
 	substeps_total = h.substeps_total;
 	ticks = h.ticks;
+	halted = false; // a loaded state resumes a halted world (D78)
 	forward();
 	write_back();
 	return OK;
@@ -2558,6 +2698,14 @@ Dictionary MujocoWorldState::get_stats() const {
 		free_slots += ps.used ? 0 : 1;
 	}
 	s["mirror_pool_free"] = free_slots;
+	s["halted"] = halted;
+	s["simulation_errors"] = simulation_errors;
+	s["last_simulation_error"] = last_simulation_error;
+	int64_t warnings = 0;
+	for (int k = 0; k < mjNWARNING; k++) {
+		warnings += warnings_total[k];
+	}
+	s["warnings"] = warnings;
 	s["mirror_pool_assignments"] = pool_assignments;
 	s["adopted"] = (int64_t)adopted.size();
 	s["coupled"] = (int64_t)coupled.size();
@@ -2637,6 +2785,8 @@ static const struct {
 	{ "MuJoCo/Coupled", "coupled", 1, Performance::MONITOR_TYPE_QUANTITY },
 	{ "MuJoCo/Recompiles", "recompiles", 1, Performance::MONITOR_TYPE_QUANTITY },
 	{ "MuJoCo/Solver iterations", "solver_iterations", 1, Performance::MONITOR_TYPE_QUANTITY },
+	{ "MuJoCo/Warnings", "warnings", 1, Performance::MONITOR_TYPE_QUANTITY },
+	{ "MuJoCo/Errors", "simulation_errors", 1, Performance::MONITOR_TYPE_QUANTITY },
 };
 
 void MujocoServer::_add_monitors() {

@@ -270,11 +270,28 @@ void MujocoWorld::reset() {
 	if (!s->ensure_compiled()) {
 		return;
 	}
+	s->resume();
 	for (InstanceBinding &b : s->bindings) {
 		if (b.node) {
 			b.node->reset();
 		}
 	}
+}
+
+bool MujocoWorld::is_halted() const {
+	MujocoWorldState *s = _state();
+	return s && s->halted;
+}
+
+String MujocoWorld::get_last_simulation_error() const {
+	MujocoWorldState *s = _state();
+	return s ? s->last_simulation_error : String();
+}
+
+int64_t MujocoWorld::get_warning_count(Warning p_warning) const {
+	MujocoWorldState *s = _state();
+	ERR_FAIL_INDEX_V((int)p_warning, mjNWARNING, 0);
+	return s ? s->warnings_total[p_warning] : 0;
 }
 
 PackedStringArray MujocoWorld::_get_configuration_warnings() const {
@@ -341,6 +358,11 @@ void MujocoWorld::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("save_state"), &MujocoWorld::save_state);
 	ClassDB::bind_method(D_METHOD("load_state", "state"), &MujocoWorld::load_state);
 	ClassDB::bind_method(D_METHOD("reset"), &MujocoWorld::reset);
+	ClassDB::bind_method(D_METHOD("is_halted"), &MujocoWorld::is_halted);
+	ClassDB::bind_method(D_METHOD("get_last_simulation_error"), &MujocoWorld::get_last_simulation_error);
+	ClassDB::bind_method(D_METHOD("get_warning_count", "warning"), &MujocoWorld::get_warning_count);
+	ADD_SIGNAL(MethodInfo("simulation_error", PropertyInfo(Variant::STRING, "message")));
+	ADD_SIGNAL(MethodInfo("simulation_warning", PropertyInfo(Variant::INT, "warning", PROPERTY_HINT_ENUM, "Inertia,Contact Full,Constraint Full,Bad Qpos,Bad Qvel,Bad Qacc,Bad Ctrl", PROPERTY_USAGE_CLASS_IS_ENUM, "MujocoWorld.Warning"), PropertyInfo(Variant::INT, "count")));
 	ADD_SIGNAL(MethodInfo("compiled"));
 	ADD_SIGNAL(MethodInfo("compile_failed", PropertyInfo(Variant::STRING, "message")));
 	ADD_SIGNAL(MethodInfo("stepped", PropertyInfo(Variant::FLOAT, "sim_time")));
@@ -368,6 +390,13 @@ void MujocoWorld::_bind_methods() {
 	BIND_BITFIELD_FLAG(DEBUG_SITES);
 	BIND_ENUM_CONSTANT(STEP_MODE_PHYSICS_TICK);
 	BIND_ENUM_CONSTANT(STEP_MODE_MANUAL);
+	BIND_ENUM_CONSTANT(WARNING_INERTIA);
+	BIND_ENUM_CONSTANT(WARNING_CONTACT_FULL);
+	BIND_ENUM_CONSTANT(WARNING_CONSTRAINT_FULL);
+	BIND_ENUM_CONSTANT(WARNING_BAD_QPOS);
+	BIND_ENUM_CONSTANT(WARNING_BAD_QVEL);
+	BIND_ENUM_CONSTANT(WARNING_BAD_QACC);
+	BIND_ENUM_CONSTANT(WARNING_BAD_CTRL);
 }
 
 } // namespace godot_mujoco

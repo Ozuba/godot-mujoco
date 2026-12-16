@@ -110,6 +110,17 @@ void MujocoWorldState::_threaded_tick(double p_delta) {
 		mj_copyData(d_back, m, d);
 	}
 	wait_step();
+	if (_report_step_problems()) {
+		// The worker's step failed or diverged: d (the last good results) was restarted and
+		// copied to d_back. A failure also halted the world, so no step starts this tick.
+		write_log.clear();
+		if (halted) {
+			write_back();
+			_update_contacts();
+			update_debug_draw();
+			return;
+		}
+	}
 	_replay_log(d_back);
 
 	// Prepare the next step on the simulation data.
@@ -149,17 +160,11 @@ void MujocoWorldState::_threaded_tick(double p_delta) {
 		uint64_t t0 = Time::get_singleton()->get_ticks_usec();
 		g_stepping = this;
 		g_step_data = d_back;
-		double dt = m->opt.timestep;
-		for (int i = 0; i < n; i++) {
-			_place_mirrors(d_back, i * dt);
-			mj_step(m, d_back);
-			_accumulate_static_impulses(d_back);
-		}
-		_place_mirrors(d_back, n * dt);
+		bool ok = _step_substeps(d_back, n); // guarded; the main thread reports at the next tick
 		g_stepping = nullptr;
 		g_step_data = nullptr;
-		if (n > 0) {
-			mj_forward(m, d_back);
+		if (ok && n > 0) {
+			_forward_guarded(d_back);
 		}
 		mju_zero(d_back->xfrc_applied, 6 * m->nbody);
 		mju_zero(d_back->qfrc_applied, m->nv);
