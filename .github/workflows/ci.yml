@@ -181,6 +181,7 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
           mkdir -p dist/godot-mujoco
           cp -R addons dist/godot-mujoco/
+          mkdir -p dist/godot-mujoco/addons/godot_mujoco/bin  # only build output goes there: not in git
           for t in dist-bin/*.tgz; do tar -xzf "$t" -C dist/godot-mujoco/addons/godot_mujoco/bin; done
           cp README.md dist/godot-mujoco/
           ls -la dist/godot-mujoco/addons/godot_mujoco/bin dist/godot-mujoco/addons/godot_mujoco/bin/linux_arm64
