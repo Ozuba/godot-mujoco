@@ -77,6 +77,12 @@
 				Returns details of the last adoption or release: [code]direction[/code] ([code]"godot_to_mujoco"[/code] or [code]"mujoco_to_godot"[/code]), [code]body[/code], [code]linear_momentum[/code], and the relative momentum errors [code]linear_rel_error[/code] and [code]angular_rel_error[/code].
 			</description>
 		</method>
+		<method name="get_last_simulation_error" qualifiers="const">
+			<return type="String" />
+			<description>
+				Returns the message of the last MuJoCo error that halted this world (see [signal simulation_error]), or an empty string.
+			</description>
+		</method>
 		<method name="get_sim_time" qualifiers="const">
 			<return type="float" />
 			<description>
@@ -86,7 +92,20 @@
 		<method name="get_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
-				Returns counters and timings, among them: [code]tick_time_usec[/code], [code]step_time_usec[/code], [code]sync_time_usec[/code], [code]substeps[/code], [code]contacts[/code], [code]solver_iterations[/code], [code]recompiles[/code], [code]background_compiles[/code], [code]compiling[/code], [code]compile_time_msec[/code], [code]instances[/code], [code skip-lint]proxies[/code], [code]mirrors[/code], [code]mirror_pool_free[/code], [code]adopted[/code], [code]adoptions[/code], [code]releases[/code], [code]adoption_slots_free[/code], [code]coupled[/code], [code]couplings[/code], [code]shared_static_geoms[/code], [code]sim_time[/code] and [code]last_error[/code]. The main values are also shown in the debugger's Monitors tab under [i]MuJoCo[/i].
+				Returns counters and timings, among them: [code]tick_time_usec[/code], [code]step_time_usec[/code], [code]sync_time_usec[/code], [code]substeps[/code], [code]contacts[/code], [code]solver_iterations[/code], [code]recompiles[/code], [code]background_compiles[/code], [code]compiling[/code], [code]compile_time_msec[/code], [code]instances[/code], [code skip-lint]proxies[/code], [code]mirrors[/code], [code]mirror_pool_free[/code], [code]adopted[/code], [code]adoptions[/code], [code]releases[/code], [code]adoption_slots_free[/code], [code]coupled[/code], [code]couplings[/code], [code]shared_static_geoms[/code], [code]sim_time[/code], [code]last_error[/code], [code]halted[/code], [code]simulation_errors[/code], [code]last_simulation_error[/code] and [code]warnings[/code] (all MuJoCo warnings so far). The main values are also shown in the debugger's Monitors tab under [i]MuJoCo[/i].
+			</description>
+		</method>
+		<method name="get_warning_count" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="warning" type="int" enum="MujocoWorld.Warning" />
+			<description>
+				Returns how many times MuJoCo raised [param warning] in this world since it was created.
+			</description>
+		</method>
+		<method name="is_halted" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] while a MuJoCo error has stopped this world (see [signal simulation_error]). [method reset], [method load_state] or a recompile resumes it.
 			</description>
 		</method>
 		<method name="load_state">
@@ -113,7 +132,7 @@
 		<method name="reset">
 			<return type="void" />
 			<description>
-				Resets every instance to its initial state and releases adopted bodies. Runtime only.
+				Resets every instance to its initial state and releases adopted bodies. Also resumes a world a MuJoCo error halted (see [signal simulation_error]). Runtime only.
 			</description>
 		</method>
 		<method name="save_mjcf">
@@ -247,6 +266,19 @@
 				Emitted after the world (re)compiled successfully.
 			</description>
 		</signal>
+		<signal name="simulation_error">
+			<param index="0" name="message" type="String" />
+			<description>
+				Emitted when MuJoCo raises an error while stepping, for example when the arena is too small for the contacts ([member arena_size]). The world is reset to its initial state, as after [method reset], and halted: it stops stepping until [method reset], [method load_state] or a recompile. Without this, MuJoCo would continue with corrupted data and crash the engine.
+			</description>
+		</signal>
+		<signal name="simulation_warning">
+			<param index="0" name="warning" type="int" enum="MujocoWorld.Warning" />
+			<param index="1" name="count" type="int" />
+			<description>
+				Emitted after a tick in which MuJoCo raised [param warning] [param count] times. [constant WARNING_BAD_QPOS], [constant WARNING_BAD_QVEL] and [constant WARNING_BAD_QACC] mean the simulation diverged: the world was restarted from every instance's initial state (keyframe or [member MujocoModel3D.initial_joint_positions]) and keeps running. Adopted bodies are released and coupling ends in both cases.
+			</description>
+		</signal>
 		<signal name="stepped">
 			<param index="0" name="sim_time" type="float" />
 			<description>
@@ -317,6 +349,27 @@
 		</constant>
 		<constant name="STEP_MODE_MANUAL" value="1" enum="StepMode">
 			MuJoCo steps only in [method step].
+		</constant>
+		<constant name="WARNING_INERTIA" value="0" enum="Warning">
+			A body has a (near) singular inertia matrix.
+		</constant>
+		<constant name="WARNING_CONTACT_FULL" value="1" enum="Warning">
+			Too many contacts for the arena; extra contacts were dropped. Increase [member arena_size].
+		</constant>
+		<constant name="WARNING_CONSTRAINT_FULL" value="2" enum="Warning">
+			Too many constraints for the arena; extra constraints were dropped. Increase [member arena_size].
+		</constant>
+		<constant name="WARNING_BAD_QPOS" value="3" enum="Warning">
+			A position became NaN, infinite or huge: the simulation diverged and was restarted.
+		</constant>
+		<constant name="WARNING_BAD_QVEL" value="4" enum="Warning">
+			A velocity became NaN, infinite or huge: the simulation diverged and was restarted.
+		</constant>
+		<constant name="WARNING_BAD_QACC" value="5" enum="Warning">
+			An acceleration became NaN, infinite or huge: the simulation diverged and was restarted.
+		</constant>
+		<constant name="WARNING_BAD_CTRL" value="6" enum="Warning">
+			A control was NaN, infinite or huge; MuJoCo zeroed the controls.
 		</constant>
 	</constants>
 </class>

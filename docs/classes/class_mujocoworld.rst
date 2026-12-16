@@ -124,9 +124,15 @@ Methods
    +-------------------------------------------------------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
    | `Dictionary <https://docs.godotengine.org/en/stable/classes/class_dictionary.html>`__                       | :ref:`get_last_handover<class_MujocoWorld_method_get_last_handover>`\ (\ ) |const|                                                                                                                                                                                                                                                                                                                                                                                                     |
    +-------------------------------------------------------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+   | `String <https://docs.godotengine.org/en/stable/classes/class_string.html>`__                               | :ref:`get_last_simulation_error<class_MujocoWorld_method_get_last_simulation_error>`\ (\ ) |const|                                                                                                                                                                                                                                                                                                                                                                                     |
+   +-------------------------------------------------------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
    | `float <https://docs.godotengine.org/en/stable/classes/class_float.html>`__                                 | :ref:`get_sim_time<class_MujocoWorld_method_get_sim_time>`\ (\ ) |const|                                                                                                                                                                                                                                                                                                                                                                                                               |
    +-------------------------------------------------------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
    | `Dictionary <https://docs.godotengine.org/en/stable/classes/class_dictionary.html>`__                       | :ref:`get_stats<class_MujocoWorld_method_get_stats>`\ (\ ) |const|                                                                                                                                                                                                                                                                                                                                                                                                                     |
+   +-------------------------------------------------------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+   | `int <https://docs.godotengine.org/en/stable/classes/class_int.html>`__                                     | :ref:`get_warning_count<class_MujocoWorld_method_get_warning_count>`\ (\ warning\: :ref:`Warning<enum_MujocoWorld_Warning>`\ ) |const|                                                                                                                                                                                                                                                                                                                                                 |
+   +-------------------------------------------------------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+   | `bool <https://docs.godotengine.org/en/stable/classes/class_bool.html>`__                                   | :ref:`is_halted<class_MujocoWorld_method_is_halted>`\ (\ ) |const|                                                                                                                                                                                                                                                                                                                                                                                                                     |
    +-------------------------------------------------------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
    | `Error <https://docs.godotengine.org/en/stable/classes/class_%40globalscope.html#enum-globalscope-error>`__ | :ref:`load_state<class_MujocoWorld_method_load_state>`\ (\ state\: `PackedByteArray <https://docs.godotengine.org/en/stable/classes/class_packedbytearray.html>`__\ )                                                                                                                                                                                                                                                                                                                  |
    +-------------------------------------------------------------------------------------------------------------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
@@ -195,6 +201,30 @@ Emitted when the world fails to compile, with MuJoCo's ``message`` and the insta
 **compiled**\ (\ ) :ref:`🔗<class_MujocoWorld_signal_compiled>`
 
 Emitted after the world (re)compiled successfully.
+
+.. rst-class:: classref-item-separator
+
+----
+
+.. _class_MujocoWorld_signal_simulation_error:
+
+.. rst-class:: classref-signal
+
+**simulation_error**\ (\ message\: `String <https://docs.godotengine.org/en/stable/classes/class_string.html>`__\ ) :ref:`🔗<class_MujocoWorld_signal_simulation_error>`
+
+Emitted when MuJoCo raises an error while stepping, for example when the arena is too small for the contacts (:ref:`arena_size<class_MujocoWorld_property_arena_size>`). The world is reset to its initial state, as after :ref:`reset()<class_MujocoWorld_method_reset>`, and halted: it stops stepping until :ref:`reset()<class_MujocoWorld_method_reset>`, :ref:`load_state()<class_MujocoWorld_method_load_state>` or a recompile. Without this, MuJoCo would continue with corrupted data and crash the engine.
+
+.. rst-class:: classref-item-separator
+
+----
+
+.. _class_MujocoWorld_signal_simulation_warning:
+
+.. rst-class:: classref-signal
+
+**simulation_warning**\ (\ warning\: :ref:`Warning<enum_MujocoWorld_Warning>`, count\: `int <https://docs.godotengine.org/en/stable/classes/class_int.html>`__\ ) :ref:`🔗<class_MujocoWorld_signal_simulation_warning>`
+
+Emitted after a tick in which MuJoCo raised ``warning`` ``count`` times. :ref:`WARNING_BAD_QPOS<class_MujocoWorld_constant_WARNING_BAD_QPOS>`, :ref:`WARNING_BAD_QVEL<class_MujocoWorld_constant_WARNING_BAD_QVEL>` and :ref:`WARNING_BAD_QACC<class_MujocoWorld_constant_WARNING_BAD_QACC>` mean the simulation diverged: the world was restarted from every instance's initial state (keyframe or :ref:`MujocoModel3D.initial_joint_positions<class_MujocoModel3D_property_initial_joint_positions>`) and keeps running. Adopted bodies are released and coupling ends in both cases.
 
 .. rst-class:: classref-item-separator
 
@@ -430,6 +460,72 @@ MuJoCo steps every physics tick.
 :ref:`StepMode<enum_MujocoWorld_StepMode>` **STEP_MODE_MANUAL** = ``1``
 
 MuJoCo steps only in :ref:`step()<class_MujocoWorld_method_step>`.
+
+.. rst-class:: classref-item-separator
+
+----
+
+.. _enum_MujocoWorld_Warning:
+
+.. rst-class:: classref-enumeration
+
+enum **Warning**: :ref:`🔗<enum_MujocoWorld_Warning>`
+
+.. _class_MujocoWorld_constant_WARNING_INERTIA:
+
+.. rst-class:: classref-enumeration-constant
+
+:ref:`Warning<enum_MujocoWorld_Warning>` **WARNING_INERTIA** = ``0``
+
+A body has a (near) singular inertia matrix.
+
+.. _class_MujocoWorld_constant_WARNING_CONTACT_FULL:
+
+.. rst-class:: classref-enumeration-constant
+
+:ref:`Warning<enum_MujocoWorld_Warning>` **WARNING_CONTACT_FULL** = ``1``
+
+Too many contacts for the arena; extra contacts were dropped. Increase :ref:`arena_size<class_MujocoWorld_property_arena_size>`.
+
+.. _class_MujocoWorld_constant_WARNING_CONSTRAINT_FULL:
+
+.. rst-class:: classref-enumeration-constant
+
+:ref:`Warning<enum_MujocoWorld_Warning>` **WARNING_CONSTRAINT_FULL** = ``2``
+
+Too many constraints for the arena; extra constraints were dropped. Increase :ref:`arena_size<class_MujocoWorld_property_arena_size>`.
+
+.. _class_MujocoWorld_constant_WARNING_BAD_QPOS:
+
+.. rst-class:: classref-enumeration-constant
+
+:ref:`Warning<enum_MujocoWorld_Warning>` **WARNING_BAD_QPOS** = ``3``
+
+A position became NaN, infinite or huge: the simulation diverged and was restarted.
+
+.. _class_MujocoWorld_constant_WARNING_BAD_QVEL:
+
+.. rst-class:: classref-enumeration-constant
+
+:ref:`Warning<enum_MujocoWorld_Warning>` **WARNING_BAD_QVEL** = ``4``
+
+A velocity became NaN, infinite or huge: the simulation diverged and was restarted.
+
+.. _class_MujocoWorld_constant_WARNING_BAD_QACC:
+
+.. rst-class:: classref-enumeration-constant
+
+:ref:`Warning<enum_MujocoWorld_Warning>` **WARNING_BAD_QACC** = ``5``
+
+An acceleration became NaN, infinite or huge: the simulation diverged and was restarted.
+
+.. _class_MujocoWorld_constant_WARNING_BAD_CTRL:
+
+.. rst-class:: classref-enumeration-constant
+
+:ref:`Warning<enum_MujocoWorld_Warning>` **WARNING_BAD_CTRL** = ``6``
+
+A control was NaN, infinite or huge; MuJoCo zeroed the controls.
 
 .. rst-class:: classref-section-separator
 
@@ -1019,6 +1115,18 @@ Returns details of the last adoption or release: ``direction`` (``"godot_to_mujo
 
 ----
 
+.. _class_MujocoWorld_method_get_last_simulation_error:
+
+.. rst-class:: classref-method
+
+`String <https://docs.godotengine.org/en/stable/classes/class_string.html>`__ **get_last_simulation_error**\ (\ ) |const| :ref:`🔗<class_MujocoWorld_method_get_last_simulation_error>`
+
+Returns the message of the last MuJoCo error that halted this world (see :ref:`simulation_error<class_MujocoWorld_signal_simulation_error>`), or an empty string.
+
+.. rst-class:: classref-item-separator
+
+----
+
 .. _class_MujocoWorld_method_get_sim_time:
 
 .. rst-class:: classref-method
@@ -1037,7 +1145,31 @@ Returns MuJoCo's simulated time in seconds, independent of wall time.
 
 `Dictionary <https://docs.godotengine.org/en/stable/classes/class_dictionary.html>`__ **get_stats**\ (\ ) |const| :ref:`🔗<class_MujocoWorld_method_get_stats>`
 
-Returns counters and timings, among them: ``tick_time_usec``, ``step_time_usec``, ``sync_time_usec``, ``substeps``, ``contacts``, ``solver_iterations``, ``recompiles``, ``background_compiles``, ``compiling``, ``compile_time_msec``, ``instances``, ``proxies``, ``mirrors``, ``mirror_pool_free``, ``adopted``, ``adoptions``, ``releases``, ``adoption_slots_free``, ``coupled``, ``couplings``, ``shared_static_geoms``, ``sim_time`` and ``last_error``. The main values are also shown in the debugger's Monitors tab under *MuJoCo*.
+Returns counters and timings, among them: ``tick_time_usec``, ``step_time_usec``, ``sync_time_usec``, ``substeps``, ``contacts``, ``solver_iterations``, ``recompiles``, ``background_compiles``, ``compiling``, ``compile_time_msec``, ``instances``, ``proxies``, ``mirrors``, ``mirror_pool_free``, ``adopted``, ``adoptions``, ``releases``, ``adoption_slots_free``, ``coupled``, ``couplings``, ``shared_static_geoms``, ``sim_time``, ``last_error``, ``halted``, ``simulation_errors``, ``last_simulation_error`` and ``warnings`` (all MuJoCo warnings so far). The main values are also shown in the debugger's Monitors tab under *MuJoCo*.
+
+.. rst-class:: classref-item-separator
+
+----
+
+.. _class_MujocoWorld_method_get_warning_count:
+
+.. rst-class:: classref-method
+
+`int <https://docs.godotengine.org/en/stable/classes/class_int.html>`__ **get_warning_count**\ (\ warning\: :ref:`Warning<enum_MujocoWorld_Warning>`\ ) |const| :ref:`🔗<class_MujocoWorld_method_get_warning_count>`
+
+Returns how many times MuJoCo raised ``warning`` in this world since it was created.
+
+.. rst-class:: classref-item-separator
+
+----
+
+.. _class_MujocoWorld_method_is_halted:
+
+.. rst-class:: classref-method
+
+`bool <https://docs.godotengine.org/en/stable/classes/class_bool.html>`__ **is_halted**\ (\ ) |const| :ref:`🔗<class_MujocoWorld_method_is_halted>`
+
+Returns ``true`` while a MuJoCo error has stopped this world (see :ref:`simulation_error<class_MujocoWorld_signal_simulation_error>`). :ref:`reset()<class_MujocoWorld_method_reset>`, :ref:`load_state()<class_MujocoWorld_method_load_state>` or a recompile resumes it.
 
 .. rst-class:: classref-item-separator
 
@@ -1085,7 +1217,7 @@ Removes a constraint made with :ref:`add_weld()<class_MujocoWorld_method_add_wel
 
 |void| **reset**\ (\ ) :ref:`🔗<class_MujocoWorld_method_reset>`
 
-Resets every instance to its initial state and releases adopted bodies. Runtime only.
+Resets every instance to its initial state and releases adopted bodies. Also resumes a world a MuJoCo error halted (see :ref:`simulation_error<class_MujocoWorld_signal_simulation_error>`). Runtime only.
 
 .. rst-class:: classref-item-separator
 

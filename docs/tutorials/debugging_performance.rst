@@ -49,7 +49,7 @@ Monitors and statistics
 
 The editor's **Debugger > Monitors** tab has a **MuJoCo** group while the game
 runs: tick, step and sync time, contacts, instances, mirrors, proxies, adopted
-and coupled bodies, recompiles and solver iterations.
+and coupled bodies, recompiles, solver iterations, MuJoCo warnings and errors.
 
 ``MujocoWorld.get_stats()`` returns the same values and more as a dictionary,
 for example ``tick_time_usec``, ``step_time_usec``, ``contacts``,
@@ -73,6 +73,32 @@ If the world doesn't compile, ``MujocoWorld`` emits ``compile_failed(message)``
 with MuJoCo's error and the instance or override involved, and the previous
 world keeps running. An instance that fails on its own is left out with its
 error, and the rest of the world keeps simulating.
+
+Simulation errors and divergence
+--------------------------------
+
+MuJoCo can fail while stepping, most often because the arena is too small for
+the contacts of the moment (``mj_stackAlloc: out of memory``). The world then
+emits ``simulation_error(message)``, resets to its initial state and halts:
+``is_halted()`` is ``true`` and nothing steps until ``reset()``,
+``load_state()`` or a recompile. Raise ``arena_size`` (or the model's
+``<size memory>``) before resuming.
+
+.. code-block:: gdscript
+
+    $MujocoWorld.simulation_error.connect(func(message):
+        push_warning("MuJoCo halted: " + message)
+        $MujocoWorld.arena_size *= 2  # recompiles, which resumes the world
+    )
+
+When the simulation diverges (a NaN or huge position, velocity or
+acceleration), MuJoCo resets it on its own. The world then restarts every
+instance from its keyframe or ``initial_joint_positions``, instead of MuJoCo's
+default pose, and emits ``simulation_warning(warning, count)`` with
+``WARNING_BAD_QPOS``, ``WARNING_BAD_QVEL`` or ``WARNING_BAD_QACC``; it keeps
+running. Other MuJoCo warnings (``WARNING_CONTACT_FULL``, ...) come through the
+same signal every tick they happen, and ``get_warning_count()`` totals them.
+Both cases release adopted bodies and end coupling.
 
 Performance
 -----------

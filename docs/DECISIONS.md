@@ -1101,3 +1101,33 @@ restarting. The goal: copy a downloaded folder into the project, and the models 
 ASCII STL referenced in other case, no package roots), the same URDF as `.xml`, and an unrelated XML file, opens
 it in the editor once, and checks each file's importer, that the four models load and simulate, and that no
 import error is printed.
+
+### D78. MuJoCo errors are recoverable; divergence is reported
+MuJoCo reports fatal errors through its log handler and expects it not to return: the default exits the process.
+The old `mju_user_error` handler logged and returned, so MuJoCo continued with corrupted data; an arena overflow
+mid-step (`mj_stackAlloc: out of memory`, a too small `arena_size` and a pile of contacts) crashed the engine.
+- `src/mj_guard.*`: a process-wide `mju_setLogHandler` handler. An error inside `mj_guard()` copies the message
+  and `longjmp`s back to it, as MuJoCo's Python bindings do; elsewhere it's logged as before. Guarded: every
+  substep loop (main thread and worker), the forward after it, and main-thread forwards (state writes, moves,
+  compiles). `mj_compile` reports through its own handler and isn't affected.
+- `longjmp` skips destructors, so guarded blocks hold only plain MuJoCo calls. Controllers are GDScript running
+  inside `mj_step` (`mjcb_control`): the callback suspends the guard (`MjGuardSuspend`), so an error raised from
+  controller code is logged as before rather than jumping over script frames.
+- On an error the world releases adopted bodies, ends coupling, resets the data (`mj_resetData`, then every
+  instance's initial state; sim time is kept), emits `MujocoWorld.simulation_error(message)` and halts:
+  `is_halted()`, no stepping, `step()` does nothing. `reset()`, `load_state()` or a recompile resume it. Halting
+  rather than continuing: the same contacts would overflow again at once. Main-thread forward failures outside a
+  tick are reported by the next tick (the editor logs them at once, it doesn't tick). In threaded mode the
+  worker's failure is reported by the main thread after joining; the last good state (`d`) is reset.
+- Warnings: per tick, the new counts of `mjData.warning` are emitted as `simulation_warning(warning, count)` and
+  totalled (`get_warning_count()`, stats `warnings`, monitors MuJoCo/Warnings and MuJoCo/Errors).
+  MuJoCo's automatic reset on divergence (bad qpos/qvel/qacc) zeroes the counters before counting itself, so a
+  second divergence would look like no change; those three counters are zeroed before each tick, which also
+  makes MuJoCo log each divergence, not only the first.
+- On divergence MuJoCo resets to `qpos0`, which ignores instance placement and keyframes (robots jump to their
+  compile poses, spares out of the park). The world restarts from the initial state instead, the same as after
+  an error, and keeps running.
+`tests/project/tests/sim_errors.gd`: 50 boxes with a 170 KiB arena overflow MuJoCo's stack when they land (calibrated
+with mujoco 4.0.1: 145-195 KiB fail): one `simulation_error`, halted, sim time frozen, qpos equal to the initial
+state, `reset()` resumes; the same with threaded stepping; a pendulum given a 1e12 rad/s velocity twice restarts at its
+`initial_joint_positions` (0.3, MuJoCo's qpos0 is 0) both times, with two bad-state warnings, not halted.

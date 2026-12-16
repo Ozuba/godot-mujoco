@@ -147,6 +147,5 @@ inline String spec_name(mjsElement *e) {
 	return n ? String::utf8(n) : String();
 }
 
-void install_mujoco_log_handlers();
 
 } // namespace godot_mujoco
